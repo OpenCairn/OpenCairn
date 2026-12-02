@@ -172,7 +172,11 @@ Run all commands via SSH. If using exposed TCP, standard `ssh ... "command"` wor
 # Write the install script on the pod (quoted heredoc — nothing expands locally):
 ssh -o IdentitiesOnly=yes -i "KEY" root@IP -p PORT 'cat > /workspace/setup.sh' <<'SETUP'
 set -e
-apt-get update -qq && apt-get install -y -qq ffmpeg
+# Mirror fetches fail transiently on some pods: refresh and retry before giving up.
+for i in 1 2 3; do
+  apt-get update -qq && apt-get install -y -qq --fix-missing ffmpeg && break
+  [ "$i" = 3 ] && exit 1; sleep 20
+done
 pip install -q 'numpy<2.0'
 # torch FIRST, from the PyTorch index. pyannote-audio depends on torch; if torch isn't already
 # satisfied, pip resolves the newest torch (multi-GB, plus nvidia-* libs) from PyPI — and PyPI's

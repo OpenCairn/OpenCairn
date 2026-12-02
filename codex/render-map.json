@@ -238,7 +238,7 @@
     "transcribecloud": {
       "source": ".claude/commands/transcribecloud.md",
       "render": "codex/skills/transcribecloud/SKILL.md",
-      "source_sha256": "dd4ca4e31b52cc4931cebef2a47820973062d2939f75626a9d9a181139b757cd",
+      "source_sha256": "89934ded6ffce1a309d4f4896e85a05a9403c7bb37a0b7935c35f9d79fc4244c",
       "render_sha256": "5843edad68a7337ecca7b5ab61052c31f11a3bb78fe6661d4d4373eb120da538"
     },
     "update": {
