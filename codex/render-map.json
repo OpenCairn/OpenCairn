@@ -226,8 +226,8 @@
     "swarm": {
       "source": ".claude/commands/swarm.md",
       "render": "codex/skills/swarm/SKILL.md",
-      "source_sha256": "aa56ff2c85b7ca3086c4ea28a5752cc84ba1365053055f976b77b4d83cc3241c",
-      "render_sha256": "c6edfbd27923c9b6c48d9405c2fdf9f6bdff90fda61a2c076d6481f630aebf9a"
+      "source_sha256": "ee1faa1d643e087ca2a1467398669eae567dd7d67eeb3a6c1d9d51d1d1142c1b",
+      "render_sha256": "a13981e426c35e2362a5a68e630dca900119b7a06fcf64c84ef791fdf9ecd1ef"
     },
     "thinking-partner": {
       "source": ".claude/commands/thinking-partner.md",
