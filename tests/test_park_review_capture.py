@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -606,6 +607,33 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stale propagation receipt: 'task X' ./doc.md:3", result.stderr)
         self.assertIn("rerun this needle", result.stderr)
+
+    def test_bom_encoded_search_lines_remain_fresh_and_detect_changed_text(self):
+        if shutil.which("rg") is None:
+            self.skipTest("ripgrep is required for the transcoding control")
+        doc = self.vault / "encoded.txt"
+        for encoding in ("utf-16", "utf-16-be", "utf-8-sig"):
+            with self.subTest(encoding=encoding):
+                def write(text):
+                    data = text.encode(encoding)
+                    if encoding == "utf-16-be":
+                        data = b"\xfe\xff" + data
+                    doc.write_bytes(data)
+                write("Header\r\n- [ ] task X\r\n")
+                result = subprocess.run(
+                    ["rg", "--no-config", "--hidden", "--no-ignore", "-n", "-F",
+                     "--", "task X", "."], cwd=self.vault, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"./encoded.txt:2:- [ ] task X\r\n")
+                self.capture_task_search(result.stdout)
+                self.build()
+                write("Header\r\nExtra context\r\n- [ ] task X\r\n")
+                self.build()
+                write("Header\r\nExtra context\r\n- [x] task X\r\n")
+                built = self.run_review("build", "--vault", str(self.vault),
+                                        "--session-log", str(self.log), "--number", "1")
+                self.assertNotEqual(built.returncode, 0)
+                self.assertIn("stale propagation receipt", built.stderr)
 
     def test_stale_propagation_hit_in_missing_file_blocks_build(self):
         self.capture_task_search(b"./gone.md\x003:- [ ] task X\n")

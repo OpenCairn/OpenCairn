@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import datetime as dt
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -1624,7 +1625,18 @@ def stale_propagation_hits(row: dict) -> list[str]:
     for path, texts in wanted.items():
         if path.is_file():
             with path.open("rb") as handle:
-                for raw in handle:
+                prefix = handle.read(3)
+                handle.seek(0)
+                # Default rg transcoding removes a BOM and emits UTF-8 lines.
+                # Keep CR bytes and LF-only record boundaries like its output.
+                if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                    decoded = io.TextIOWrapper(handle, encoding="utf-16", newline="\n")
+                    current_lines = (line.encode("utf-8") for line in decoded)
+                else:
+                    if prefix.startswith(codecs.BOM_UTF8):
+                        handle.seek(len(codecs.BOM_UTF8))
+                    current_lines = handle
+                for raw in current_lines:
                     texts.pop(raw[:-1] if raw.endswith(b"\n") else raw, None)
                     if not texts:
                         break
