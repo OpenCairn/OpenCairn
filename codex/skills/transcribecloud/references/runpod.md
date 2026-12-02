@@ -86,7 +86,7 @@ ssh -o IdentitiesOnly=yes -i "KEY" root@IP -p PORT 'cat > /workspace/setup.sh' <
 set -e
 # A package fetch can fail on a pod: refresh and retry before giving up.
 for i in 1 2 3; do
-  apt-get update -qq && apt-get install -y -qq --fix-missing ffmpeg && break
+  apt-get update -qq && apt-get install -y -qq ffmpeg && break
   [ "$i" = 3 ] && exit 1; sleep 20
 done
 pip install -q 'numpy<2.0'
