@@ -84,7 +84,7 @@ Run all commands via SSH. If using exposed TCP, standard `ssh ... "command"` wor
 # Write the install script on the pod (quoted heredoc — nothing expands locally):
 ssh -o IdentitiesOnly=yes -i "KEY" root@IP -p PORT 'cat > /workspace/setup.sh' <<'SETUP'
 set -e
-# Mirror fetches fail transiently on some pods: refresh and retry before giving up.
+# A package fetch can fail on a pod: refresh and retry before giving up.
 for i in 1 2 3; do
   apt-get update -qq && apt-get install -y -qq --fix-missing ffmpeg && break
   [ "$i" = 3 ] && exit 1; sleep 20
