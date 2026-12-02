@@ -223,6 +223,12 @@
       "source_sha256": "f640f4a3c46d0deafee4879fb35b58557cb8041c7141ddc450753a4c64ff2229",
       "render_sha256": "5550490aed566716d148b51d711d997a3a64ac6944810f6837208486206929fe"
     },
+    "swarm": {
+      "source": ".claude/commands/swarm.md",
+      "render": "codex/skills/swarm/SKILL.md",
+      "source_sha256": "aa56ff2c85b7ca3086c4ea28a5752cc84ba1365053055f976b77b4d83cc3241c",
+      "render_sha256": "c6edfbd27923c9b6c48d9405c2fdf9f6bdff90fda61a2c076d6481f630aebf9a"
+    },
     "thinking-partner": {
       "source": ".claude/commands/thinking-partner.md",
       "render": "codex/skills/thinking-partner/SKILL.md",
