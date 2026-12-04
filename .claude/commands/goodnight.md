@@ -102,10 +102,14 @@ echo "Step 2 baseline: $STEP2_LAST_N session(s) present (next would be $STEP2_NE
 
 **This step happens BEFORE presenting the status report.** The goal is to update your working model with reality before presenting outdated information.
 
-Ask:
-> "Before I show today's report, let me check: did you complete anything outside parked agent sessions today? Any tasks from earlier sessions that are now done?"
+**Calendar check.** Look for a calendar connector — among deferred or not-yet-loaded tools too — before concluding there is none. List the user's calendars and read the ones the user owns or can edit for the whole day being checked, passing the timezone `date` reports; read-only subscriptions (holidays, public feeds) carry events the user never committed to. Skip cancelled and declined events. An all-day event counts if it covers the day (`end.date` is exclusive). **⛔ Emit `Calendar: N events on [Day DD Mon] from [calendars read]`**, then the events as a numbered list with start times; N = 0 gets one re-read before it is reported. With no connector, or a read that fails, emit `Calendar: not read — [reason]` and ask without the list. The read is one-way: never create, change or delete events.
+
+Run the calendar check for today, then ask (drop the calendar question when no events were listed):
+> "Before I show today's report, let me check: which of the calendar items above did you actually do? Did you complete anything else outside parked agent sessions today? Any tasks from earlier sessions that are now done?"
 
 Wait for response.
+
+**Calendar answers:** a calendar event is not evidence it happened, so record only what the user answers. Hold the answered events for the daily report's `## Calendar` section (Step 8): `✓` for done, `✗` for not done, keeping any qualifier the user gave. Leave out events the user didn't address; don't ask about them again. A done event that is also an unchecked task in This Week.md or the Tickler goes through Step 4.
 
 **If the user provides completions:**
 1. Update your working memory (mark those items as completed in your draft)
@@ -193,6 +197,11 @@ Create file at `{VAULT}/06 Archive/OpenCairn/Daily Reports/YYYY-MM-DD.md` throug
 2. [Topic] — [outcome]
 ...
 N. **Goodnight: [Brief Topic Summary]** — [one-line outcome matching the Step 14 session entry]
+
+## Calendar
+- ✓ [HH:MM or all-day] [Event title as on the calendar] [— user's qualifier, if any]
+- ✗ [HH:MM or all-day] [Event title as on the calendar]
+[Only events the user answered in Step 3 (C3 for a caught-up day). Omit section entirely if the calendar was not read, had no events, or no event was answered.]
 
 ## Outside-Agent
 - [Off-Claude activity surfaced in Step 3 (pre-verification debrief) or Step 7 (additional captures) — wander/exercise/social/admin/errands done outside the assistant. Useful end-of-day signal that wouldn't otherwise be recorded anywhere. Omit section entirely if nothing to record.]
@@ -518,7 +527,7 @@ Scan backwards from yesterday up to 3 days (to catch multi-day gaps from travel/
       ```
 
       Read each hit that hasn't already been migrated — a sub-agent's output (`*-agent-*.md`) is a separate document from its parent plan and gets its own verdict, per that step. Migrate standalone reference material to its semantic vault home and list what you migrated in C1.e's Files Created; leave spent execution plans. If no parked session/action evidence attributes a plan, mark it `unattributed` and ask in the deferred debrief whether it was executed; do not assume either spent or still needed.
-   b. **Execute Step 8** for the caught-up date, using that date’s pre-routing day section and session log. Verify and extend an existing report instead of overwriting it. Use `Goodnight catch-up via /morning` as the close-out topic, matching C1.e. Step 8's Blockers carry rule holds here: the source is the report before the caught-up date and the evidence is that day's session log, never what is known today; an existing report's `## Blockers` is checked against that rule and corrected only where it departs from it. **Omit `## Outside-Agent` until C3 supplies the deferred debrief.**
+   b. **Execute Step 8** for the caught-up date, using that date’s pre-routing day section and session log. Verify and extend an existing report instead of overwriting it. Use `Goodnight catch-up via /morning` as the close-out topic, matching C1.e. Step 8's Blockers carry rule holds here: the source is the report before the caught-up date and the evidence is that day's session log, never what is known today; an existing report's `## Blockers` is checked against that rule and corrected only where it departs from it. **Omit `## Calendar` and `## Outside-Agent` until C3 supplies the deferred debrief.**
    c. **Execute Step 9** with source = this caught-up day’s section and destination = today’s section in This Week.md. Read and execute that step; do not reproduce its routing logic here.
    d. **Collapse the day section** to a one-liner + daily report link — execute Step 10, **including its inbound-locator capture and repoint and its count-derivation rule**: any item or session count in the heading is read off the commands that step gives, never estimated, and the derived values are shown. Only collapse this iteration’s day, after C1.c has preserved its open tasks. Other days are handled by their own iteration; do not apply Step 10’s nightly default to uncaught days.
    e. **Reuse the existing close-out entry when resuming:** read its assigned N, reconcile its Summary, Files sections and Pickup Context with this catch-up’s actual work through `update-session-section.sh`; do not append a duplicate. If no entry exists, **log a catch-up session** to the day's session file via write-session.sh with `--auto-number` (resolves N atomically inside the file lock — eliminates collision against parallel /park or /goodnight invocations):
@@ -576,7 +585,7 @@ For each date in C1’s lookback window that now has a daily report (whether fro
    - **Drop the ones already reconciled.** Read the daily report's `## Sessions` list and skip any late session whose number or topic already appears there. C2 re-runs over every day that has a report — a second /morning the same day, or tomorrow's pass over yesterday, hits the same sessions again, and the session-log test at step 4 stays true forever. If every candidate is already present, skip the day silently (no append, no note, no display).
    - Add the remaining late session(s) *inside* the daily report's `## Sessions` section. Re-read from that heading through the next H1/H2 (or EOF), compose the complete old and replacement blocks, and apply one `locked-edit.sh --replace` call under §5. **Never use `--append`:** it writes at EOF, while `## Sessions` is followed by other sections, so the rows would land outside the list while still fooling a grep-based success check. Any completions they contain live in the SSOT files (This Week.md, Tickler, project files), not the report.
    - **`## Blockers`: delete a line that a late session demonstrably closes** — from this report and from any later report already carrying it — with `locked-edit.sh --replace`. Never reword a line; without that evidence leave the list alone. The next close-out carries from this list, so a closed blocker left here is carried indefinitely.
-   - Do NOT modify `## Today's Plan` or `## Outside-Agent` — they were set deliberately at close-out and remain valid.
+   - Do NOT modify `## Today's Plan`, `## Calendar` or `## Outside-Agent` — they were set deliberately at close-out and remain valid.
    - Add a note at the end of the Sessions section naming only the sessions this pass appended: `*Sessions N–M added by /morning (ran after close-out)*`. If an earlier pass already left such a note, extend its range rather than adding a second one.
    - **Refresh the collapsed day's one-liner in This Week.md.** Re-run Step 10's counts from the current report/log if the summary carries any count; late sessions invalidate a carried tally. /goodnight Step 10 collapsed the day to `## [emoji] [Day] [Date] — [Theme] ✅` + one sentence + report link. If the late sessions change what the day amounted to, extend that sentence to mention them; otherwise leave it alone. (Do not invent a new count where the summary has none.)
    - Display:
@@ -588,10 +597,10 @@ For each date in C1’s lookback window that now has a daily report (whether fro
 
 ### C3. Complete a deferred catch-up debrief
 
-Accept the caught-up dates and report paths returned by catch-up mode. When `/morning` reaches Open Space, ask for each pending day:
-> "Before we move on — did you do anything outside parked agent sessions on [Day DD]? (exercise, errands, social, admin) It won't have been captured at close-out."
+Accept the caught-up dates and report paths returned by catch-up mode. When `/morning` reaches Open Space, run Step 3's **Calendar check** for each pending day, then ask (drop the calendar question when no events were listed):
+> "Before we move on — for [Day DD]: which of the calendar items above did you do? Did you do anything else outside parked agent sessions? (exercise, errands, social, admin) It won't have been captured at close-out."
 
-Wait for the answer. If an answer names no day and several caught-up dates are possible, clarify the day before writing. For supplied activity, insert or extend `## Outside-Agent` in that date’s daily report, after `## Sessions` (or `## Today's Plan` if no Sessions) and before `## Blockers` (or the `---` links footer). Use a bounded `locked-edit.sh --replace`, preserve existing entries and avoid duplicates. Write before asking the next question and show the capture receipt. If the answer supplies no activity, leave the report unchanged. Return any other captures to `/morning` Step 5. If activity arrives later in the morning conversation, this same entry point accepts the answer without repeating the prompt.
+Wait for the answer. If an answer names no day and several caught-up dates are possible, clarify the day before writing. Record calendar answers under Step 3's **Calendar answers** rule, inserting or extending `## Calendar` in that date’s daily report after `## Sessions` (or `## Today's Plan` if no Sessions). For supplied activity, insert or extend `## Outside-Agent` after `## Calendar` (or `## Sessions`, or `## Today's Plan`). Both go before `## Blockers` (or the `---` links footer). Use a bounded `locked-edit.sh --replace`, preserve existing entries and avoid duplicates. Write before asking the next question and show the capture receipt. If the answer supplies no activity and answers no calendar item, leave the report unchanged. Return any other captures to `/morning` Step 5. If activity arrives later in the morning conversation, this same entry point accepts the answer without repeating the prompt.
 
 ## Guidelines
 
@@ -630,7 +639,7 @@ This command should trigger when the user says:
 
 ## Integration
 
-- **Reads from:** This Week.md, today's agent session log, project docs
+- **Reads from:** This Week.md, today's agent session log, project docs, a calendar connector if one is available (the closed day's events, read-only)
 - **Creates:** Daily Reports
 - **Updates:** agent session log (adds goodnight session), This Week.md (marks completed items `[x]`, collapses today's section, carries undone items forward within This Week.md), Tickler.md (deletes completed items), Project docs (marks complete, Current Objective / Next Actions if needed)
 - **Complements:** `/morning` (start of day), `/park` (end of session), `/afternoon` (mid-day)
