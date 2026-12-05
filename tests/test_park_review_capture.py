@@ -432,6 +432,12 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertIn("LATER-ROUND propagation result.", brief)
         self.assertNotIn("Checked empty enumeration.", brief)
 
+    def test_empty_capture_is_refused(self):
+        result = self.run_review("capture", "--kind", "evidence", "--label", "user authorisation",
+                                 "--source", "fixture", "--provenance", "primary", stdin=" \n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing empty evidence receipt", result.stderr)
+
     def test_web_run_open_detection_ignores_key_order(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("park_review_web", HELPER)
@@ -507,6 +513,49 @@ class TargetedCompletionTests(unittest.TestCase):
         records = json.loads((self.root / "tool-source-index.json").read_text())["records"]
         self.assertEqual(len(records), 1)
         self.assertTrue(records[0]["metadata_only"])
+
+    def passage_receipts(self) -> list[dict]:
+        return [item for item in (json.loads(p.read_text()) for p in (self.root / "captures").glob("*.json"))
+                if item["kind"] == "evidence" and item["label"].startswith("passage from ")]
+
+    def test_tool_claim_binds_to_the_call_that_returned_the_passage(self):
+        url = "https://example.invalid/listing"
+        first, second = "tool 2.4 installed on the first host", "tool 2.4 installed on the second host"
+        def opened(ident):
+            return {"type": "response_item", "payload": {"type": "function_call", "call_id": ident,
+                "name": "web.run", "arguments": json.dumps({"open": [{"ref_id": url}]})}}
+        def returned(ident, text):
+            return {"type": "response_item", "payload": {"type": "function_call_output", "call_id": ident,
+                "output": text}}
+        transcript = self.base / "batch.jsonl"
+        # One batch whose outputs return out of call order, then a later command
+        # that only mentions the source and the shared version string as text.
+        transcript.write_text("\n".join(json.dumps(x) for x in [
+            opened("open-a"), opened("open-b"), returned("open-b", second), returned("open-a", first),
+            {"type": "response_item", "payload": {"type": "function_call", "call_id": "echo-1",
+                "name": "shell", "arguments": json.dumps({"command": f"echo {url} tool 2.4"})}},
+            returned("echo-1", f"{url} tool 2.4"),
+        ]))
+        claims = self.base / "claims.json"
+        def capture(**claim):
+            claims.write_text(json.dumps([{"source": url, **claim}]))
+            return self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+        for claim, message in (
+                ({"passage": "tool 2.4", "provenance": "secondary"}, "add call_id (echo-1, open-a, open-b)"),
+                ({"passage": "tool 2.4", "call_id": "echo-1"}, "ambiguous or discovery-only"),
+                ({"passage": first, "call_id": "open-b"}, "no captured passage supports")):
+            with self.subTest(claim=claim):
+                rejected = capture(**claim)
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                self.assertIn(message, rejected.stderr)
+        self.assertEqual(self.passage_receipts(), [])
+        accepted = capture(passage=first, call_id="open-a")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        receipt, = self.passage_receipts()
+        self.assertIn("web.run call open-a", receipt["label"])
+        self.assertIn('"ref_id"', receipt["text"])
+        self.assertTrue(receipt["text"].endswith(first))
+        self.assertEqual(receipt["tool_record"]["call_id"], "open-a")
 
     def test_aliases_share_physical_classification_and_conflicts_fail(self):
         alias = self.vault / "source-alias.txt"

@@ -1477,6 +1477,7 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 origin = parent.get("arguments")
                 if not isinstance(origin, str):
                     origin = json.dumps(origin, ensure_ascii=False)
+                entry["invocation"] = origin
                 requested = parent.get("arguments")
                 entry["direct_read"] = bool(
                     parent["name"].casefold() in ("read", "read_file", "webfetch")
@@ -1514,6 +1515,9 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                    and claim["passage"] in Path(item["text_path"]).read_bytes().decode("utf-8")]
         if not matches:
             die(f"no captured passage supports source claim: {claim['source']}")
+        bound = sorted({str(item["parent_call_id"]) for item in matches})
+        if len(bound) > 1 and not claim.get("call_id"):
+            die(f"source claim matches {len(bound)} calls; add call_id ({', '.join(bound)}): {claim['source']}")
         item = matches[-1]
         provenance = claim.get("provenance", "primary")
         if provenance not in ("primary", "secondary", "unverified"):
@@ -1521,9 +1525,14 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
         if provenance == "primary" and (not item["direct_read"]
                 or item.get("requested_sources") != [claim["source"]]):
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
-        capture_record(root, kind="evidence", label="captured supporting passage", text=claim["passage"],
-                       source=claim["source"], provenance=provenance)
+        receipt_path = capture_record(root, kind="evidence",
+            label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
+            text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
+            source=claim["source"], provenance=provenance)
         item["support"].append(claim["passage"])
+        receipt = load_json(receipt_path, {})
+        receipt["tool_record"] = item
+        atomic_json(receipt_path, receipt)
     atomic_json(index_path, index)
     print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
