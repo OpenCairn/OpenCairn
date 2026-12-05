@@ -292,8 +292,8 @@
     "_closeout": {
       "source": ".claude/commands/_closeout.md",
       "render": "codex/skills/_closeout.md",
-      "source_sha256": "0ab12050e9ad68d55341eb8d8d59218c60fb01032d3633438b5882cec9df2811",
-      "render_sha256": "386b4b043733adedf84b738e572a07e2014e84e59d1c68e300457a407da47e28"
+      "source_sha256": "bb6cfdfba051b6e4dfdbb9ead61ca3ffca8ef27cd70d7e94b264c7f064b6d499",
+      "render_sha256": "d5b76c7d1adbae1bca9207879ca8863f10296c004e2c923d669d54f2b456ca7b"
     }
   }
 }
