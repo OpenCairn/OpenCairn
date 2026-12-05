@@ -409,6 +409,7 @@ Canonical rule for every skill with a pre-audit quality gate over files it just 
   | PMID/DOI; UI label/menu path; vendor attribute | Resolved registry record, observed UI, or the named product's primary record. |
   | Count/quantifier; summary total; “same” comparison | Complete claimed set or archived artefact; compare the relevant fields, not a convenient subset. |
   | Tool strength/range; logged state | Emitting tool, field meaning and observed distribution; retain limits and scope. |
+  | Event occurred; edition/year; named file set | The event's own record; the title/copyright page; observed filenames matched to the saved manifest. A calendar entry, filename, stamp or count is metadata, not the fact. |
   | Negative/capability claim | Exact searched surface and a positive control from that instrument/run; never widen a bounded null. |
 
 - **Approval is a boundary, not an attribution flourish.** When applying a decision block or approved checklist, display `applied change → approving item` before saving the log; an unmatched change is outside that approval, not silently authorised by the overall task.
