@@ -15,12 +15,14 @@ prepare  Freezes the brief every seat receives, creates the run directory and ba
          --target  a file under review: baselined, and inlined for the Grok seat. Files only.
          --source  a file the Grok seat needs but that is not under review.
          --root    the directory the CLI seats start in; later roots are added to Gemini's workspace. Default: the
-                   targets' common directory, else the current directory.
+                   current directory when every target is inside it, else the targets' common directory.
          With Grok in --seats the brief is the raw brief plus the inlined-source appendix (xai_client.py
          --prepare-panel); a preparation failure creates nothing and exits 2. Without Grok it is the raw brief.
 run      Starts the Gemini, Codex and Grok seats named at prepare concurrently, waits for all of them, then prints
          status. A seat still running at --timeout (default 1440 s) is stopped and recorded with exit 124.
-status   Per seat: returned, failed, missing or pending, with the file to read. Per target: unchanged, CHANGED or
+         If the caller's shell tool moves run to the background, wait for it. Seats run in their own sessions:
+         if run itself is killed outright they carry on and are never given an exit status.
+status   Per seat: returned, failed, running, missing or pending, with the file to read. Per target: unchanged, CHANGED or
          MISSING against the baseline.
 
 The Claude seat is despatched by the calling harness, not here: prepare prints its one-line prompt, and its report
@@ -34,9 +36,9 @@ Run directory files:
   gemini-ro-policy.toml, gemini.model
   <seat>.out .err .exit .time   written by run; gemini.sessions holds the tail of the session list
 
-Exit status: 0 ok; 2 usage or preparation error; 3 a seat did not return or a target changed (run ignores the
-Claude seat, which is usually still working; status counts it).
-Platform: Linux, macOS, Windows. Needs python3 3.11+.
+Exit status: 0 ok; 2 usage or preparation error; 3 a seat did not return, the Codex profile check failed or a
+target changed (run ignores the Claude seat, which is usually still working; status counts it).
+Platform: Linux, macOS. Windows untested. Needs python3 3.11+.
 """
 import argparse
 import hashlib
@@ -119,9 +121,14 @@ def cmd_probe(_args):
 # --- prepare ------------------------------------------------------------------------------------------------------
 
 def _flat_name(path, root, taken):
-    rel = os.path.relpath(path, root)
+    try:
+        rel = os.path.relpath(path, root)
+    except ValueError:  # another drive
+        rel = ".."
     if rel.startswith(".."):
         rel = os.path.splitdrive(path)[1].lstrip("/\\")
+    else:  # lead with the root's own name, so no copy bears a bare note or file name
+        rel = os.path.join(os.path.basename(root.rstrip("/\\")), rel)
     name = re.sub(r"[/\\]", "_", rel)
     base, n = name, 2
     while name in taken:
@@ -152,10 +159,12 @@ def cmd_prepare(args):
         if not os.path.isdir(r):
             die(f"--root is not a directory: {r}")
     if not roots:
+        cwd = os.getcwd()
         try:
-            roots = [os.path.commonpath([os.path.dirname(t) for t in targets])]
-        except ValueError:  # no targets, or targets on different drives
-            roots = [os.getcwd()]
+            inside = bool(targets) and all(os.path.commonpath([cwd, t]) == cwd for t in targets)
+            roots = [cwd if inside or not targets else os.path.commonpath([os.path.dirname(t) for t in targets])]
+        except ValueError:  # targets on different drives
+            roots = [cwd]
     if "grok" in seats and not sources:
         die("the Grok seat reads only inlined files: pass --target/--source, or leave grok out of --seats "
             "and announce the reduced panel")
@@ -191,7 +200,7 @@ def cmd_prepare(args):
                 fh.write(model + "\n")
 
         baseline = os.path.join(run_dir, "baseline")
-        records, taken = [], set()
+        records, taken = [], {"SHA256SUMS"}  # the manifest's own name
         if targets:
             os.mkdir(baseline)
             for path in targets:
@@ -272,6 +281,7 @@ def cmd_run(args):
         die(f"already despatched for {', '.join(started)}: read status, do not redispatch")
 
     profile = _codex_profile() if "codex" in seats else None
+    misconfigured = False
     commands = {}
     if "gemini" in seats:
         cmd = ["gemini", "-p", FRESH_PROMPT, "--policy", os.path.join(run_dir, "gemini-ro-policy.toml"),
@@ -317,7 +327,7 @@ def cmd_run(args):
         if procs:
             time.sleep(0.5)
 
-    if "gemini" in seats and os.path.exists(stem("gemini", "exit")):
+    if "gemini" in seats and not interrupted and _read(stem("gemini", "exit")) == "0":
         try:
             listing = subprocess.run(["gemini", "--list-sessions"], capture_output=True, text=True, cwd=root,
                                      env=env, timeout=120).stdout.strip().splitlines()[-3:]
@@ -344,12 +354,14 @@ def cmd_run(args):
             print(f"codex profile: panel.config.toml missing, seat ran the interactive defaults ({ran[0]}, {ran[1]})")
         else:
             want = (str(profile.get("model", "?")), str(profile.get("model_reasoning_effort", "?")))
-            ok = ran == want
+            ok = ran == want and "?" not in ran
+            misconfigured = not ok
             print(f"codex profile: {'ok' if ok else 'MISCONFIGURED'} (ran {ran[0]}, {ran[1]}"
                   + ("" if ok else f"; panel profile says {want[0]}, {want[1]}") + ")")
     if interrupted:
         print("interrupted: seats still running were stopped and recorded with exit 124")
-    return report(run_dir, state, count_claude=False)
+    code = report(run_dir, state, count_claude=False)
+    return 3 if misconfigured else code
 
 
 def _finish(stem, seat, code, seconds):
@@ -374,7 +386,7 @@ def report(run_dir, state, count_claude):
     print(f"seats ({run_dir}):")
     for seat in state["seats"]:
         out = os.path.join(run_dir, f"{seat}.out")
-        size = os.path.getsize(out) if os.path.isfile(out) else 0
+        size = len(_read(out) or "")  # a whitespace-only report is an empty one
         if seat == "claude":
             if size:
                 print(f"  claude  returned  {out}")
@@ -385,7 +397,9 @@ def report(run_dir, state, count_claude):
         code = _read(os.path.join(run_dir, f"{seat}.exit"))
         secs = _read(os.path.join(run_dir, f"{seat}.time")) or "?"
         if code is None:
-            print(f"  {seat:<7} missing   no exit status: not despatched, or still running")
+            started = size or os.path.exists(os.path.join(run_dir, f"{seat}.err"))
+            print(f"  {seat:<7} running   no exit status yet: wait for run to finish" if started else
+                  f"  {seat:<7} missing   not despatched")
             bad = True
         elif code == "0" and size:
             print(f"  {seat:<7} returned  {out} ({secs} s)")

@@ -96,9 +96,9 @@ class PanelDespatch(unittest.TestCase):
         self.assertEqual(self.brief.read_bytes(), (run / "brief.md").read_bytes())
         self.assertFalse((run / "packet.json").exists())
         self.assertIn('decision = "deny"', (run / "gemini-ro-policy.toml").read_text())
-        self.assertEqual(["SHA256SUMS", "docs_guides_plan.md"], sorted(p.name for p in (run / "baseline").iterdir()))
+        self.assertEqual(["SHA256SUMS", "work_docs_guides_plan.md"], sorted(p.name for p in (run / "baseline").iterdir()))
         digest = hashlib.sha256(self.target.read_bytes()).hexdigest()
-        self.assertEqual(f"{digest}  docs_guides_plan.md\n", (run / "baseline/SHA256SUMS").read_text())
+        self.assertEqual(f"{digest}  work_docs_guides_plan.md\n", (run / "baseline/SHA256SUMS").read_text())
         state = json.loads((run / "despatch.json").read_text())
         self.assertEqual(["claude", "gemini", "codex"], state["seats"])
         self.assertEqual(str(self.target), state["targets"][0]["path"])
@@ -112,7 +112,7 @@ class PanelDespatch(unittest.TestCase):
         self.assertIn("supporting notes", brief)
         receipt = json.loads((run / "packet.json").read_text())
         self.assertEqual([str(self.target), str(self.other)], [s["path"] for s in receipt["sources"]])
-        self.assertEqual(["SHA256SUMS", "docs_guides_plan.md"], sorted(p.name for p in (run / "baseline").iterdir()))
+        self.assertEqual(["SHA256SUMS", "work_docs_guides_plan.md"], sorted(p.name for p in (run / "baseline").iterdir()))
 
     def test_failed_grok_preparation_creates_nothing(self):
         big = self.work / "big.md"
@@ -172,7 +172,7 @@ class PanelDespatch(unittest.TestCase):
         self.assertRegex(out.stdout, r"codex\s+failed\s+exit 5, empty report \(\d+ s\): auth failed")
         self.assertRegex(out.stdout, r"gemini\s+returned")
         self.assertIn(f"CHANGED    {self.target}", out.stdout)
-        self.assertEqual("the plan under review\n", (run / "baseline/docs_guides_plan.md").read_text())
+        self.assertEqual("the plan under review\n", (run / "baseline/work_docs_guides_plan.md").read_text())
 
     def test_missing_binary_and_profile_are_named(self):
         (self.bin / "gemini").unlink()
@@ -187,6 +187,7 @@ class PanelDespatch(unittest.TestCase):
         run = self.prepare(seats="codex")
         out = self.run_script("run", run)
         self.assertIn("codex profile: MISCONFIGURED (ran test-model, xhigh; panel profile says other, low)", out.stdout)
+        self.assertEqual(3, out.returncode)
 
     def test_timeout_stops_a_stuck_seat_and_records_it(self):
         run = self.prepare()
@@ -197,6 +198,36 @@ class PanelDespatch(unittest.TestCase):
         self.assertEqual("124\n", (run / "gemini.exit").read_text())
         self.assertRegex(out.stdout, r"gemini\s+failed\s+timed out")
         self.assertRegex(out.stdout, r"codex\s+returned")
+
+    def test_target_named_like_the_manifest_keeps_its_own_copy(self):
+        sums = self.work / "SHA256SUMS"
+        sums.write_text("a target, not a manifest\n")
+        out = self.run_script("prepare", "--brief", self.brief, "--target", sums, "--root", self.work,
+                              "--seats", "claude,gemini")
+        self.assertEqual(0, out.returncode, out.stderr)
+        run = Path(out.stdout.split("run directory: ", 1)[1].splitlines()[0])
+        self.assertEqual("a target, not a manifest\n", (run / "baseline/work_SHA256SUMS").read_text())
+        self.assertIn("  work_SHA256SUMS\n", (run / "baseline/SHA256SUMS").read_text())
+
+        status = self.run_script("status", run)
+        self.assertRegex(status.stdout, r"gemini\s+missing\s+not despatched")
+        (run / "gemini.out").write_text("half a review")
+        status = self.run_script("status", run)
+        self.assertEqual(3, status.returncode)
+        self.assertRegex(status.stdout, r"gemini\s+running\s+no exit status yet")
+
+    def test_default_root_is_the_working_directory_or_the_targets_common_directory(self):
+        args = ("prepare", "--brief", self.brief, "--target", self.target, "--seats", "claude")
+        inside = subprocess.run([sys.executable, str(self.scripts / "panel-despatch.py"), *map(str, args)],
+                                capture_output=True, text=True, env=self.env, cwd=self.work)
+        self.assertIn(f"start directory: {self.work}\n", inside.stdout)
+        outside = self.run_script(*args)  # the test runner's directory does not hold the target
+        run = Path(outside.stdout.split("run directory: ", 1)[1].splitlines()[0])
+        self.assertIn(f"start directory: {self.target.parent}\n", outside.stdout)
+        self.assertEqual(["SHA256SUMS", "guides_plan.md"], sorted(p.name for p in (run / "baseline").iterdir()))
+
+    def test_script_is_executable_as_the_documents_invoke_it(self):
+        self.assertTrue(os.access(SCRIPTS / "panel-despatch.py", os.X_OK))
 
     def test_probe_names_the_panel_to_announce(self):
         self.fake_grok()
