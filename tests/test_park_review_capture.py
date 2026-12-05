@@ -455,6 +455,10 @@ class TargetedCompletionTests(unittest.TestCase):
                                      "--source", "fixture", "--provenance", "primary",
                                      "--raw-file", str(raw), "--passage", "go ahead and publish")
             self.assertEqual(result.returncode == 0, ok, result.stderr)
+        blank = self.run_review("capture", "--kind", "evidence", "--label", "user authorisation",
+                                "--source", "fixture", "--provenance", "primary",
+                                "--passage", " ", stdin="startup banner only\n")
+        self.assertNotEqual(blank.returncode, 0, blank.stdout)
 
     def test_web_run_open_detection_ignores_key_order(self):
         import importlib.util
@@ -558,6 +562,24 @@ class TargetedCompletionTests(unittest.TestCase):
         self.build()
         self.assertIn(passage, self.brief.read_text())
         self.assertNotIn("UNCLAIMED", self.brief.read_text())
+
+    def test_capture_tools_keeps_each_source_claiming_one_passage(self):
+        urls = ["https://example.invalid/a", "https://example.invalid/b"]
+        transcript = self.base / "batched.jsonl"
+        transcript.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "response_item", "payload": {"type": "function_call", "call_id": "read-1",
+                "name": "Read", "arguments": json.dumps({"file_path": "/fixture/list.md"})}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "read-1",
+                "output": f"{urls[0]} and {urls[1]} both state limit=12."}},
+        ]))
+        claims = self.base / "claims.json"
+        claims.write_text(json.dumps([{"source": url, "call_id": "read-1", "passage": "limit=12",
+                                       "provenance": "secondary"} for url in urls]))
+        for _ in range(2):
+            result = self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        receipts = [json.loads(p.read_text()) for p in (self.root / "captures").glob("evidence-*.json")]
+        self.assertEqual(sorted(item["source"] for item in receipts), urls)
 
     def passage_receipts(self) -> list[dict]:
         return [item for item in (json.loads(p.read_text()) for p in (self.root / "captures").glob("*.json"))

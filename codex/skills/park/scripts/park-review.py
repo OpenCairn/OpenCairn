@@ -1238,9 +1238,9 @@ def cmd_capture(args: argparse.Namespace) -> int:
         # decoding that changes the receipt bytes.
         buffer = getattr(sys.stdin, "buffer", None)
         text = buffer.read().decode("utf-8") if buffer is not None else sys.stdin.read()
-    if getattr(args, "passage", None):
+    if getattr(args, "passage", None) is not None:
         held = Path(raw["path"]).read_bytes() if raw else text.encode("utf-8")
-        if args.passage.encode("utf-8") not in held:
+        if not args.passage.strip() or args.passage.encode("utf-8") not in held:
             die("refusing receipt: captured text lacks the declared --passage")
     if args.kind in ("enumeration", "propagation") and not getattr(args, "raw_file", None):
         try:
@@ -1522,18 +1522,21 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
         resolved.append((claim, item, provenance))
     for claim, item, provenance in resolved:
-        if claim["passage"] in item["support"]:
+        key = [claim["source"], provenance, claim["passage"]]
+        if key in item.setdefault("claimed", []):
             continue
         receipt_path = capture_record(root, kind="evidence",
             label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
             source=claim["source"], provenance=provenance)
-        item["support"].append(claim["passage"])
+        item["claimed"].append(key)
+        if claim["passage"] not in item["support"]:
+            item["support"].append(claim["passage"])
         receipt = load_json(receipt_path, {})
         receipt["tool_record"] = item
         atomic_json(receipt_path, receipt)
     atomic_json(index_path, index)
-    print(f"Tool source index: {index_path}; returns indexed outside the brief {added}; total {len(records)}; supported claims {len(claims)}")
+    print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
 
 
