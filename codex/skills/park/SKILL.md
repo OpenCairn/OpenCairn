@@ -329,7 +329,7 @@ Execute **Backfill and verification** in the [shared close-out protocol](../_clo
 
 Execute **Independent review** in the [shared close-out protocol](../_closeout.md). Supply Step 8’s propagation result and verified Files list. Only a clean completed review permits Steps 10–11 and completion; the explicit Setup incomplete-checkpoint exception remains unchanged.
 
-Before recording a follow-up in any fix round, apply Step 7's task-home test, including when a reviewer calls the finding an unrecorded open loop. Apply Step 2(b) to any new or revised check. User changes or world-state updates arriving during or after the gate require a new fix round before completion. Re-read edited regions and the assigned entry, including the heading and its paraphrases, after every repair.
+Before recording a follow-up in any fix round, apply Step 7's task-home test, including when a reviewer calls the finding an unrecorded open loop. Apply Step 2(b) to any new or revised check. User requests (a user-invoked skill's writes included) and world-state updates arriving during or after the gate are session work with Files rows, not late bookkeeping: once the requests pause, run one fix round that quotes each request. Re-read edited regions and the assigned entry, including the heading and its paraphrases, after every repair.
 
 ### 10. Skill monitor
 
