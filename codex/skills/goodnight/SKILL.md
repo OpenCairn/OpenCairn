@@ -102,7 +102,7 @@ echo "Step 2 baseline: $STEP2_LAST_N session(s) present (next would be $STEP2_NE
 
 **This step happens BEFORE presenting the status report.** The goal is to update your working model with reality before presenting outdated information.
 
-**Calendar check.** Look for a calendar connector — among deferred or not-yet-loaded tools too — before concluding there is none. List the user's calendars and read the ones the user owns or can edit for the whole day being checked, passing the timezone `date` reports; read-only subscriptions (holidays, public feeds) carry events the user never committed to. Skip cancelled and declined events. An all-day event counts if it covers the day (`end.date` is exclusive). **⛔ Emit `Calendar: N events on [Day DD Mon] from [calendars read]`**, then the events as a numbered list with start times; N = 0 gets one re-read before it is reported. With no connector, or a read that fails, emit `Calendar: not read — [reason]` and ask without the list. The read is one-way: never create, change or delete events.
+**Calendar check.** Look for a calendar connector — among deferred or not-yet-loaded tools too — before concluding there is none. List the user's calendars and read the ones the user owns or can edit for the whole day being checked, passing the timezone `date` reports; read-only subscriptions (holidays, public feeds) carry events the user never committed to. Skip cancelled and declined events. An all-day event counts if it covers the day (`end.date` is exclusive). **⛔ Emit `Calendar: N events on [Day DD Mon], [start]–[end] [TZ], from [calendars read]`**, then the events as a numbered list with start times; N = 0 gets one re-read before it is reported. With no connector, or a read that fails, emit `Calendar: not read — [reason]` and ask without the list. The read is one-way: never create, change or delete events.
 
 Run the calendar check for today, then ask (drop the calendar question when no events were listed):
 > "Before I show today's report, let me check: which of the calendar items above did you actually do? Did you complete anything else outside parked agent sessions today? Any tasks from earlier sessions that are now done?"
@@ -116,7 +116,7 @@ Wait for response.
 2. **Update SSOT files immediately** (see Step 4) — This Week.md, Tickler, project files
 3. Then proceed to Step 5 with the corrected data
 
-**If the user says "no" or "nothing":** Proceed to Step 5 with original data.
+**If the user says "no" or "nothing":** Proceed to Step 5 with original data. When events were listed, a bare "no" or "nothing" records no `✗`: leave them out under **Calendar answers** unless the user says none were done.
 
 ### 4. Update SSOT Files for Completed Loops
 
@@ -600,7 +600,7 @@ For each date in C1’s lookback window that now has a daily report (whether fro
 Accept the caught-up dates and report paths returned by catch-up mode. When `$morning` reaches Open Space, run Step 3's **Calendar check** for each pending day, then ask (drop the calendar question when no events were listed):
 > "Before we move on — for [Day DD]: which of the calendar items above did you do? Did you do anything else outside parked agent sessions? (exercise, errands, social, admin) It won't have been captured at close-out."
 
-Wait for the answer. If an answer names no day and several caught-up dates are possible, clarify the day before writing. Record calendar answers under Step 3's **Calendar answers** rule, inserting or extending `## Calendar` in that date’s daily report after `## Sessions` (or `## Today's Plan` if no Sessions). For supplied activity, insert or extend `## Outside-Agent` after `## Calendar` (or `## Sessions`, or `## Today's Plan`). Both go before `## Blockers` (or the `---` links footer). Use a bounded `locked-edit.sh --replace`, preserve existing entries and avoid duplicates. Write before asking the next question and show the capture receipt. If the answer supplies no activity and answers no calendar item, leave the report unchanged. Return any other captures to `$morning` Step 5. If activity arrives later in the morning conversation, this same entry point accepts the answer without repeating the prompt.
+Wait for the answer. If an answer names no day and several caught-up dates are possible, clarify the day before writing. Record calendar answers under Step 3's **Calendar answers** rule, inserting or extending `## Calendar` in that date’s daily report after `## Sessions` (or `## Today's Plan` if no Sessions). For supplied activity, insert or extend `## Outside-Agent` after `## Calendar` (or `## Sessions`, or `## Today's Plan`). Both go before `## Blockers` (or the `---` links footer). Use a bounded `locked-edit.sh --replace`, preserve existing entries and avoid duplicates. Write before asking the next question and show the capture receipt. If the answer supplies no activity and answers no calendar item (a bare "no" answers none unless the user says none were done), leave the report unchanged. Return any other captures to `$morning` Step 5. If activity arrives later in the morning conversation, this same entry point accepts the answer without repeating the prompt.
 
 ## Guidelines
 
