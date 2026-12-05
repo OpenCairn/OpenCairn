@@ -1486,16 +1486,6 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 records.append(entry)
                 seen.add((ident, raw_digest))
                 added += 1
-                source = sources[0] if len(sources) == 1 else f"tool:{call['name']}:{ident}"
-                text = body if 0 < len(body) <= 16384 else (
-                    f"Tool return retained at {raw_path} SHA-256 {raw_digest}; "
-                    f"decoded passage index {body_path} SHA-256 {body_digest}; "
-                    f"metadata_only={entry['metadata_only']}; sources={json.dumps(sources)}")
-                receipt_path = capture_record(root, kind="evidence", label=f"tool {call['name']} {ident}",
-                    text=text, source=source, provenance="unverified")
-                receipt = load_json(receipt_path, {})
-                receipt["tool_record"] = entry
-                atomic_json(receipt_path, receipt)
     atomic_json(index_path, index)
     for item in records:
         for path_key, digest_key in (("raw_path", "raw_sha256"), ("text_path", "text_sha256")):
@@ -1528,6 +1518,8 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
         resolved.append((claim, item, provenance))
     for claim, item, provenance in resolved:
+        if claim["passage"] in item["support"]:
+            continue
         receipt_path = capture_record(root, kind="evidence",
             label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
@@ -1537,7 +1529,7 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
         receipt["tool_record"] = item
         atomic_json(receipt_path, receipt)
     atomic_json(index_path, index)
-    print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
+    print(f"Tool source index: {index_path}; returns indexed outside the brief {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
 
 

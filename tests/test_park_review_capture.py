@@ -514,6 +514,33 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertTrue(records[0]["metadata_only"])
 
+    def test_capture_tools_embeds_only_claimed_passages(self):
+        passage = "The claimed return says the limit is 12 units."
+        transcript = self.base / "returns.jsonl"
+        transcript.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "response_item", "payload": {"type": "function_call", "call_id": "read-1",
+                "name": "Read", "arguments": json.dumps({"file_path": "/fixture/claimed.md"})}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "read-1",
+                "output": passage + " More of the same return."}},
+            {"type": "response_item", "payload": {"type": "function_call", "call_id": "read-2",
+                "name": "Read", "arguments": json.dumps({"file_path": "/fixture/unclaimed.md"})}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "read-2",
+                "output": "UNCLAIMED return from earlier work."}},
+        ]))
+        claims = self.base / "claims.json"
+        claims.write_text(json.dumps([{"source": "/fixture/claimed.md", "passage": passage}]))
+        for _ in range(2):  # a rerun of the saved assembly script adds nothing
+            result = self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        index = json.loads((self.root / "tool-source-index.json").read_text())
+        self.assertEqual([item["call_id"] for item in index["records"]], ["read-1", "read-2"])
+        self.assertIn("UNCLAIMED", Path(index["records"][1]["text_path"]).read_text())
+        receipts = [json.loads(p.read_text()) for p in (self.root / "captures").glob("evidence-*.json")]
+        self.assertEqual([item["label"] for item in receipts], ["passage from Read call read-1, transcript line 2"])
+        self.build()
+        self.assertIn(passage, self.brief.read_text())
+        self.assertNotIn("UNCLAIMED", self.brief.read_text())
+
     def passage_receipts(self) -> list[dict]:
         return [item for item in (json.loads(p.read_text()) for p in (self.root / "captures").glob("*.json"))
                 if item["kind"] == "evidence" and item["label"].startswith("passage from ")]
