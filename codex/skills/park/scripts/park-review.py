@@ -1238,6 +1238,10 @@ def cmd_capture(args: argparse.Namespace) -> int:
         # decoding that changes the receipt bytes.
         buffer = getattr(sys.stdin, "buffer", None)
         text = buffer.read().decode("utf-8") if buffer is not None else sys.stdin.read()
+    if getattr(args, "passage", None):
+        held = Path(raw["path"]).read_bytes() if raw else text.encode("utf-8")
+        if args.passage.encode("utf-8") not in held:
+            die("refusing receipt: captured text lacks the declared --passage")
     if args.kind in ("enumeration", "propagation") and not getattr(args, "raw_file", None):
         try:
             candidate = json.loads(text)
@@ -3431,6 +3435,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--cwd", help="absolute working directory for --mutation-for")
     capture.add_argument("--exit-status", type=int, help="actual mutation command exit status")
     capture.add_argument("--raw-file", help="retain complete raw bytes with LF/per-file record counts")
+    capture.add_argument("--passage", help="literal text the captured output must contain; refused without it")
     capture.add_argument(
         "--provenance", choices=("primary", "secondary", "unverified")
     )

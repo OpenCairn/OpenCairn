@@ -438,6 +438,24 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refusing empty evidence receipt", result.stderr)
 
+    def test_capture_passage_refuses_a_receipt_that_lacks_it(self):
+        def capture(stdin):
+            return self.run_review("capture", "--kind", "evidence", "--label", "user authorisation",
+                                   "--source", "fixture", "--provenance", "primary",
+                                   "--passage", "go ahead and publish", stdin=stdin)
+        missing = capture("session started; instructions loaded\n")
+        self.assertNotEqual(missing.returncode, 0, missing.stdout)
+        self.assertIn("lacks the declared --passage", missing.stderr)
+        held = capture("user: go ahead and publish\n")
+        self.assertEqual(held.returncode, 0, held.stderr)
+        raw = self.base / "raw.txt"
+        for body, ok in (("startup banner only\n", False), ("user: go ahead and publish\n", True)):
+            raw.write_text(body)
+            result = self.run_review("capture", "--kind", "evidence", "--label", "raw output",
+                                     "--source", "fixture", "--provenance", "primary",
+                                     "--raw-file", str(raw), "--passage", "go ahead and publish")
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+
     def test_web_run_open_detection_ignores_key_order(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("park_review_web", HELPER)
