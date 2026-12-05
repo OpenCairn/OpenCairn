@@ -71,7 +71,7 @@ If this session directly continues a just-parked session dated today (a `$pickup
 
 ### 2. Inventory and change classification
 
-(a) Execute **Inventory** in the [shared close-out protocol](../_closeout.md); retain its attributed list for Step 8.
+(a) Execute **Inventory** in the [shared close-out protocol](../_closeout.md); retain its attributed list for Step 8. Apply its no-ledger-row binary rule to text as well: a raw shell, script or `apply_patch` write confirmed from the session's tool calls prints `Raw text write (§5 breach): <path>`, carried into its Files row.
 
 #### Explicit `--quick` gate
 
