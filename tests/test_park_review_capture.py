@@ -399,6 +399,39 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(captured.returncode, 0, captured.stderr)
         self.assertEqual(self.run_review(*args).returncode, 0)
 
+    def test_one_mutation_receipt_covers_several_remote_rows(self):
+        remotes = ["fixture-host:/opt/a", "fixture-host:/opt/b"]
+        rows = "".join(f"- `{remote}` (remote) - simulated fixture\n" for remote in remotes)
+        self.log.write_text(self.log.read_text().replace("### Pickup Context", rows + "\n### Pickup Context"))
+        self.assertEqual(self.run_review("classify", "--vault", str(self.vault), "--path", str(self.log),
+            "--semantic", "--targeted", "--inspection-target", "Session 1").returncode, 0)
+        args = ["build", "--vault", str(self.vault), "--session-log", str(self.log), "--number", "1", "--check-dependencies"]
+        captured = self.run_review("capture", "--kind", "evidence", "--source", "simulated fixture",
+            "--provenance", "unverified", "--label", "shared transfer fixture",
+            *[arg for remote in remotes for arg in ("--mutation-for", remote)],
+            "--command", "rsync local-fixture fixture-host:/opt/", "--cwd", str(self.base), "--exit-status", "0",
+            stdin="One simulated transfer receipt for both rows; no remote action is executed.")
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        built = self.run_review(*args)
+        self.assertEqual(built.returncode, 0, built.stderr)
+
+    def test_build_prints_section_byte_counts_and_embeds_only_the_latest_propagation(self):
+        payload = "bulk evidence line\n" * 400
+        for kind, extra, text in (("evidence", ["--source", "fixture", "--provenance", "unverified"], payload),
+                                  ("propagation", [], "LATER-ROUND propagation result.")):
+            self.assertEqual(self.run_review("capture", "--kind", kind, "--label", "bulk", *extra,
+                                             stdin=text).returncode, 0)
+        built = self.run_review("build", "--vault", str(self.vault), "--session-log", str(self.log), "--number", "1")
+        self.assertEqual(built.returncode, 0, built.stderr)
+        line = next((x for x in built.stdout.splitlines() if x.startswith("Brief bytes: ")), "")
+        prefix = f"Brief bytes: {self.brief.stat().st_size} total; Out-of-band evidence "
+        self.assertTrue(line.startswith(prefix), built.stdout)
+        self.assertGreater(int(line[len(prefix):].split(";")[0]), len(payload))
+        self.assertIn("; Session N block ", line)
+        brief = self.brief.read_text()
+        self.assertIn("LATER-ROUND propagation result.", brief)
+        self.assertNotIn("Checked empty enumeration.", brief)
+
     def test_web_run_open_detection_ignores_key_order(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("park_review_web", HELPER)

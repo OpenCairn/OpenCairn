@@ -1300,7 +1300,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
             if (not getattr(args, "command", None) or type(getattr(args, "exit_status", None)) is not int
                     or not getattr(args, "cwd", None) or not Path(args.cwd).is_absolute()):
                 die("mutation evidence requires --command, absolute --cwd and integer --exit-status")
-            record["mutation"] = {"path": args.mutation_for, "command": args.command,
+            record["mutation"] = {"paths": args.mutation_for, "command": args.command,
                                   "cwd": args.cwd, "exit_status": args.exit_status}
         atomic_json(path, record)
     print(f"Receipt: {path}")
@@ -2019,10 +2019,11 @@ def dependency_coverage(classifications: dict, captures: list[dict], attributed:
                 if (not REMOTE_PATH_RE.match(token)
                         and re.search(r"\.(?:md|txt|py|sh|json|jsonl|yaml|yml|toml|pdf|html|js|ts|css|csv|tsv|xml)$", token, re.I)):
                     requested.add(str(canonical_path(token, vault)))
-    mutations = {item.get("mutation", {}).get("path") for item in captures
+    mutations = {path for item in captures
                  if isinstance(item.get("mutation"), dict)
                  and item["mutation"].get("command") and item["mutation"].get("cwd")
-                 and type(item["mutation"].get("exit_status")) is int}
+                 and type(item["mutation"].get("exit_status")) is int
+                 for path in item["mutation"].get("paths") or [item["mutation"].get("path")]}
     return {"requested": sorted(requested), "covered": sorted(requested & known),
             "missing": sorted(requested - known), "missing_remote_mutation": sorted(remote_rows - mutations)}
 
@@ -2952,6 +2953,14 @@ def cmd_build(args: argparse.Namespace) -> int:
     })
     print(f"Reviewer brief: {out}")
     print(f"Reviewer brief SHA-256: {sha256(out)}")
+    sizes: dict[str, int] = {}
+    section = "Title"
+    for line in lines:
+        if line.startswith("## "):
+            section = line[3:].split(" (")[0]
+        sizes[section] = sizes.get(section, 0) + len(line.encode("utf-8")) + 1
+    print(f"Brief bytes: {out.stat().st_size} total; " + "; ".join(
+        f"{name} {size}" for name, size in sorted(sizes.items(), key=lambda pair: -pair[1])))
     print(
         f"Out-of-band evidence: sources drawn on {len(sources)} → excerpts embedded {embedded_excerpts}"
     )
@@ -3411,7 +3420,9 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--label", required=True)
     capture.add_argument("--source")
     capture.add_argument("--dependency", action="append", help="local supporting file that must be attributed or captured")
-    capture.add_argument("--mutation-for", help="exact (remote) Files-row path supported by this command evidence")
+    capture.add_argument("--mutation-for", action="append",
+                         help="exact (remote) Files-row path supported by this command evidence; "
+                              "repeat for every row one command or readback covers")
     capture.add_argument("--command", help="literal mutation command for --mutation-for")
     capture.add_argument("--cwd", help="absolute working directory for --mutation-for")
     capture.add_argument("--exit-status", type=int, help="actual mutation command exit status")
