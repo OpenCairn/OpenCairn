@@ -22,9 +22,6 @@ For each, focus on what's new or changed since the last scan.
 
 **Claude Code ecosystem:**
 - https://github.com/hesreallyhim/awesome-claude-code — curated skills, hooks, slash commands, agent orchestrators, plugins
-- https://github.com/rohitg00/awesome-claude-code-toolkit — comprehensive toolkit (agents, skills, commands, plugins, hooks, rules, templates, MCP configs)
-- https://github.com/travisvn/awesome-claude-skills — skills and workflow customisation
-- https://github.com/ComposioHQ/awesome-claude-skills — practical skills across Claude.ai, Claude Code, and Claude API
 - https://github.com/BehiSecc/awesome-claude-skills — skills collection incl. claude-starter (40 auto-activating skills, TOON format)
 - https://github.com/FlorianBruniaux/claude-code-ultimate-guide — beginner-to-power-user guide with production-ready templates
 - https://github.com/affaan-m/ECC — config collection with longform guide (skills, hooks, subagents, MCPs, plugins)
@@ -32,6 +29,7 @@ For each, focus on what's new or changed since the last scan.
 - https://github.com/davepoon/buildwithclaude — plugin marketplace/discovery platform for Claude Code
 - https://code.claude.com/docs/en/ — official docs (new features, patterns since last scan)
 - https://claude.com/blog — Anthropic engineering/product blog (Claude Code + API updates)
+- https://claude.dev/blog — Claude Code team engineering posts (verification, loops, model choice)
 - https://www.anthropic.com/news — Anthropic model and product announcements
 
 **Obsidian + Claude PKM systems** (direct OpenCairn comparables):
@@ -60,7 +58,6 @@ For each, focus on what's new or changed since the last scan.
 - GitBook — docs-as-code with AI features
 
 **PKM landscape:**
-- PKM Weekly newsletter (https://www.pkmweekly.com/) — weekly digest of the space
 - AFFiNE, Tana — AI-native alternatives to Obsidian worth monitoring
 
 ### Zvi tool-tip roundups
