@@ -216,7 +216,7 @@ Keep the initial enumeration. Step 8 recomputes it after Steps 4c, 5–7 and per
 
 ### 4c. Proportional quality gate (whether or not propagation runs)
 
-Retain the Step 4b coverage record (seat handle or complete discharge receipts) before the first full quality read. Execute **Quality inspection** in the [shared close-out protocol](../_closeout.md), including semantic conformance and SOURCE; later status/content changes rerun the affected checks. Write §19's required output lines to `source-trace.txt` under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.session-state/<actual-session-id>.closeout/` (create the directory; replace any earlier file) and display its path and `wc -l` count before Step 5; a clause with no line there is untraced. A page citation's line quotes its span from a single-page extraction that shows the printed page label.
+Retain the Step 4b coverage record (seat handle or complete discharge receipts) before the first full quality read. Execute **Quality inspection** in the [shared close-out protocol](../_closeout.md), including semantic conformance and SOURCE; later status/content changes rerun the affected checks. Write §19's required output lines to `source-trace.txt` under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.session-state/<actual-session-id>.closeout/` (create the directory; each park starts a new file) and display its path and `wc -l` count before Step 5; a clause with no line there is untraced. A page citation's line quotes its span from a single-page extraction that shows the printed page label.
 
 ### 5. Project doc update
 
