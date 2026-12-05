@@ -5,7 +5,7 @@ description: Get an independent second opinion on work or decisions — either b
 
 # Second Opinion - Parallel Panel and Iterative Review
 
-**Shared rules:** read `_shared-rules.md` (core) and `_shared-rules-reviewer.md` §§10, 16, 20 and 23 from the shared skills directory above this SKILL.md before preparing the review. Other supplements load only when their operation is needed, per the core directory.
+**Shared rules:** read `_shared-rules.md` (core) and `_shared-rules-reviewer.md` §§10, 16 and 23 from the shared skills directory above this SKILL.md before preparing the review. Other supplements load only when their operation is needed, per the core directory.
 
 Get a second opinion on a piece of work — code, writing, an audit pass, a plan, a judgement call — by running reviewers in one of two modes, then synthesising.
 

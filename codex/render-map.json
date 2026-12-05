@@ -40,8 +40,8 @@
     "audit": {
       "source": ".claude/commands/audit.md",
       "render": "codex/skills/audit/SKILL.md",
-      "source_sha256": "1221741dba739f1b0d07ae26162fe32d521195763cfee7a0412786f5128064a2",
-      "render_sha256": "c4c0e4123b533d95a379fd62a27b5cd065ba72578da9233c92fc8efad71066f7"
+      "source_sha256": "eeb75fb65af13fc0d35e0a43dc9da6bcd555cc0100a786c3e30850fed9597a10",
+      "render_sha256": "5a3981423cdf326c2dae2d3317f43d6a403415804c6104bd93556ac54311ccc6"
     },
     "awaken": {
       "source": ".claude/commands/awaken.md",
@@ -196,8 +196,8 @@
     "second-opinion": {
       "source": ".claude/commands/second-opinion.md",
       "render": "codex/skills/second-opinion/SKILL.md",
-      "source_sha256": "db02da809aa3f4896ed81d30f7b70a4e100787cf615a1b9f211deb221a0ef217",
-      "render_sha256": "f6ac82d09808d42210e51d378439fdad5ad7781756586a34452594a320819af3"
+      "source_sha256": "245608350f1419106f3317f70a0d3faae535a92397f5d669f826681fb5d46945",
+      "render_sha256": "3736691d9a7cb53e77e6d797651d11e2bff5f009518c6c3fc0fdc1854150a854"
     },
     "set-project-status": {
       "source": ".claude/commands/set-project-status.md",
@@ -280,7 +280,7 @@
     "_shared-rules-reviewer": {
       "source": ".claude/commands/_shared-rules-reviewer.md",
       "render": "codex/skills/_shared-rules-reviewer.md",
-      "source_sha256": "872fac50c632a4b797e88bf92e2a6462b97408ffcb01b37b62fa4ee754b03119",
+      "source_sha256": "e799708d93019ba893ecc60777fc084114e5c44bd9f8b5a4721ddb3a97512d45",
       "render_sha256": "a2e228a6ee7933da95c8ac69f4ba92d12d2a9b699316733dd604f93a385c5d96"
     },
     "_shared-rules-content": {
