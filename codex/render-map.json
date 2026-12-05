@@ -292,7 +292,7 @@
     "_closeout": {
       "source": ".claude/commands/_closeout.md",
       "render": "codex/skills/_closeout.md",
-      "source_sha256": "bb6cfdfba051b6e4dfdbb9ead61ca3ffca8ef27cd70d7e94b264c7f064b6d499",
+      "source_sha256": "338f66fe3203253fe58f6a289b5594f8373bb53567d05f2fdc028476840919b0",
       "render_sha256": "d5b76c7d1adbae1bca9207879ca8863f10296c004e2c923d669d54f2b456ca7b"
     }
   }
