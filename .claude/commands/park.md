@@ -67,7 +67,7 @@ If this session directly continues a just-parked session dated today (a `/pickup
 
 ### 2. Quality gate
 
-(a) Execute **Inventory** in the [shared close-out protocol](_closeout.md); retain its attributed list for Step 8. Apply its no-ledger-row binary rule to text as well: a raw shell or script write confirmed from the session's tool calls prints `Raw text write (§5 breach): <path>`, carried into its Files row.
+(a) Execute **Inventory** in the [shared close-out protocol](_closeout.md); retain its attributed list for Step 8. Apply its no-ledger-row binary rule to text as well: a raw shell or script write to a vault text file confirmed from the session's tool calls prints `Raw text write (§5 breach): <path>`, carried into its Files row.
 
 #### Explicit `--quick` gate
 
@@ -114,7 +114,7 @@ If the criterion parses a structured record, including a command's structured ou
 
 Enumerate the checks mechanically, never from memory: run ``rg --no-config -n -i -e '^\s*(`{3,}|~{3,})' -e '\b(confirm(s|ed|ing|ations?)?|check(s|ed|ing)?|verif(y|ies|ied|ying|ication)|test(s|ed)?|re-?(run|ran|runs|running|build|built|builds|building|generat(e|es|ed|ing|ion))|expect(s|ed|ing|ations?)?|when|should)\b' -- "<doc>"`` on every created or updated file, and keep the hits inside session-authored spans (one fenced block counts once). Read the complete authored spans for trigger-, expectation- and regeneration-shaped checks the pattern missed; a keyword hit is not proof of coverage. Disposition every hit, and each gated item drafted for Next Steps, Pickup Context or a routed task, as one printed line before the gated text is saved (before Step 3 for the docs inventoried here): `check: <subject, pinning any scope the tool would auto-detect> | cmd: <command/inspection> | pass: <observation> | under-negative: <can this same pass appear while the hypothesis is false? show the result> | fail: <observation> | not-yet: <observation or n/a> | control: <same-run positive control>`, or `not a check: <locator>`. The under-negative field tests the proposed pass observation against the false hypothesis, not merely a different failure output. Map empty output, the interval before a first match, and a failure after a success marker separately to pass/fail/not-yet where applicable (otherwise n/a). A compound condition needs a pass observation per clause; a check routed to its own deadline day needs a `not-yet` action for that day; each criterion must hold under every exception its own sentence allows. The control field is required: it names what the same run shows about the instrument seeing its subject (the item held, mounted, present or reachable when the check expects refusal or absence). A check whose pass observation would also appear under the competing hypothesis, or that has no control, is saved as a stated limitation, not a check. Then write the line's command, pass, fail and any `not-yet` observations, or its limitation, into the saved item. Print `Authored checks: C enumerated (K keyword candidates, S semantic-only); P discriminating with control; L limitations; N not checks`.
 
-(c) Retain raw command evidence per that section.
+(c) Retain raw command evidence per that protocol's **Evidence** section.
 
 (d) **Hot-capture nudge:** emitted once by the shared protocol's **Quality inspection** at Step 4c; do not emit it here.
 

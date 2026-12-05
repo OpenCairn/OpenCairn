@@ -548,6 +548,11 @@ class TargetedCompletionTests(unittest.TestCase):
                 rejected = capture(**claim)
                 self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
                 self.assertIn(message, rejected.stderr)
+        # A refused claim leaves no receipt for the valid claim listed before it.
+        claims.write_text(json.dumps([{"source": url, "passage": first, "call_id": "open-a"},
+                                      {"source": url, "passage": "tool 2.4", "provenance": "secondary"}]))
+        mixed = self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+        self.assertIn("add call_id", mixed.stderr)
         self.assertEqual(self.passage_receipts(), [])
         accepted = capture(passage=first, call_id="open-a")
         self.assertEqual(accepted.returncode, 0, accepted.stderr)

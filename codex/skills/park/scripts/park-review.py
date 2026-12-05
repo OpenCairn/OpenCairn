@@ -1505,6 +1505,7 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
     claims = load_json(canonical_path(args.claims_file), []) if args.claims_file else []
     if not isinstance(claims, list):
         die("claims file must be a list of source/passage declarations")
+    resolved = []
     for claim in claims:
         if (not isinstance(claim, dict) or not isinstance(claim.get("source"), str)
                 or not isinstance(claim.get("passage"), str) or not claim["passage"].strip()):
@@ -1525,6 +1526,8 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
         if provenance == "primary" and (not item["direct_read"]
                 or item.get("requested_sources") != [claim["source"]]):
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
+        resolved.append((claim, item, provenance))
+    for claim, item, provenance in resolved:
         receipt_path = capture_record(root, kind="evidence",
             label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
