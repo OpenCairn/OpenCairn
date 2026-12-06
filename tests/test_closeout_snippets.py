@@ -73,7 +73,7 @@ class CloseoutSnippetTests(unittest.TestCase):
         self.assertNotIn('capture --kind propagation', step, 'a second prose capture would supersede the receipts')
         labels = re.findall(r'--label "([^"]+)"', step)
         propagation_label = next(label for label in labels if 'propagation' in label.lower())
-        acceptance_label = next(label for label in labels if 'acceptance' in label.lower())
+        acceptance_args = shlex.split(re.search(r'`(--kind [^`]*goodnight caller contract[^`]*)`', step).group(1))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); vault = root/'vault'; vault.mkdir()
             env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(root), 'VAULT_PATH': str(vault),
@@ -111,8 +111,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                     'needle': 'Fixture subject', 'match_mode': 'phrase', 'exit_status': searched.returncode,
                     'command': shlex.join(argv), 'cwd': str(vault),
                     'stdout_file': str(out), 'stderr_file': str(err)}]}))
-            ok('capture', '--kind', 'evidence', '--source', 'goodnight caller contract', '--label',
-               acceptance_label, '--provenance', 'primary', body='Carry unfinished tasks intact.\n')
+            ok('capture', *acceptance_args, body='Carry unfinished tasks intact.\n')
             ok('run-verifier', '--', sys.executable, '-c', "print('RESULT: PASS')")
             build = ('build', '--vault', vault, '--session-log', log, '--number', '1', '--check-dependencies')
             self.assertIn('Reviewer brief:', ok(*build).stdout)

@@ -158,6 +158,7 @@ class ParkReviewTests(unittest.TestCase):
                         "kind": "evidence",
                         "captured_at": stamp,
                         "label": "product information",
+                        "passage": text,
                         "source": "https://example.invalid/pi",
                         "provenance": "primary",
                         "text": text,

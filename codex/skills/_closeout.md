@@ -36,11 +36,11 @@ python3 "$PARK_REVIEW" begin-run
 This retains earlier runs under the real harness session ID, including same-session re-parks and merged entries. Keep the active generation throughout remediation and re-audit; do not begin another on a retry. Prior clean file audits remain reusable only while their hashes match. Then capture source text for Independent review using §16's source-size and per-claim coverage rules instead of reconstructing it later:
 
 ```bash
-python3 "$PARK_REVIEW" capture --kind prestate --label "<what this establishes>" --source "<path/tool>" <<'EOF'
+python3 "$PARK_REVIEW" capture --kind prestate --label "<what this establishes>" --source "<path/tool>" --passage "<supporting words>" <<'EOF'
 <excerpt>
 EOF
 
-python3 "$PARK_REVIEW" capture --kind evidence --label "<source name>" --source "<URL/path/message>" --provenance primary <<'EOF'
+python3 "$PARK_REVIEW" capture --kind evidence --label "<source name>" --source "<URL/path/message>" --provenance primary --passage "<supporting words>" <<'EOF'
 <excerpt>
 EOF
 ```
@@ -74,7 +74,7 @@ Build compares the final needle+mode set with the latest executed set and reject
 
 Use `capture-tools --transcript "<actual session JSONL>" --claims-file "<claims.json>"` to index native `function_call`/`custom_tool_call` outputs and Claude content blocks, including escaped JSON and paired async wait results. Claims are `[{"source":"https://example.invalid/source","call_id":"original-or-result-call-id","passage":"verbatim load-bearing passage","provenance":"primary"}]`. Primary support requires an unambiguous requested source and exact captured passage; URL/title metadata or discovery/batched ambiguity is not primary passage evidence. Only claimed passages enter the brief; a claim matching more than one call must name its `call_id`. Every other return stays in the cumulative `tool-source-index.json`: source-union assistance, not automatic entailment or proof that every cited source was opened.
 
-For oversized/non-UTF8 tool evidence use `capture --kind evidence --raw-file "<raw file>" --source "<source>" --provenance primary --label "<label>"`; retain its metadata and exact supporting passages without decoding/retyping the full byte stream.
+For oversized/non-UTF8 tool evidence use `capture --kind evidence --raw-file "<raw file>" --source "<source>" --provenance primary --label "<label>"`; add `--passage` for claim support; otherwise only raw identity/bytes are retained.
 
 ## Inventory
 

@@ -1201,6 +1201,7 @@ def capture_record(
     source: str | None,
     provenance: str | None,
     returncode: int | None = None,
+    passage: str | None = None,
 ) -> Path:
     if not text.strip():
         die(f"refusing empty {kind} receipt")
@@ -1214,6 +1215,8 @@ def capture_record(
         "provenance": provenance,
         "text": text,
     }
+    if passage is not None:
+        record["passage"] = passage
     if returncode is not None:
         record["returncode"] = returncode
     path = root / "captures" / f"{kind}-{uuid.uuid4().hex}.json"
@@ -1225,6 +1228,10 @@ def cmd_capture(args: argparse.Namespace) -> int:
     _, root, _, _ = state_paths(args.session_id)
     if args.kind == "evidence" and (not args.source or not args.provenance):
         die("evidence receipts require --source and --provenance")
+    kind = args.kind
+    passage = getattr(args, "passage", None)
+    if kind == "record" and passage is not None:
+        die("record captures are not claim support; use --kind evidence or prestate with --passage")
     structured = None
     raw = None
     if getattr(args, "raw_file", None):
@@ -1238,10 +1245,20 @@ def cmd_capture(args: argparse.Namespace) -> int:
         # decoding that changes the receipt bytes.
         buffer = getattr(sys.stdin, "buffer", None)
         text = buffer.read().decode("utf-8") if buffer is not None else sys.stdin.read()
-    if getattr(args, "passage", None) is not None:
+    if not text.strip():
+        die(f"refusing empty {kind} receipt")
+    if kind in ("evidence", "prestate") and passage is None:
+        if raw is not None:
+            # Existing raw-byte callers retain bytes/identity, not a source claim.
+            kind = "record"
+        else:
+            die(f"{kind} receipts require --passage; use --kind record only for non-claim context")
+    if passage is not None:
         held = Path(raw["path"]).read_bytes() if raw else text.encode("utf-8")
-        if not args.passage.strip() or args.passage.encode("utf-8") not in held:
+        if not passage.strip() or passage.encode("utf-8") not in held:
             die("refusing receipt: captured text lacks the declared --passage")
+        if raw is not None:
+            text += "\nSupporting passage:\n" + passage
     if args.kind in ("enumeration", "propagation") and not getattr(args, "raw_file", None):
         try:
             candidate = json.loads(text)
@@ -1284,11 +1301,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
                 for row in searches)
     path = capture_record(
         root,
-        kind=args.kind,
+        kind=kind,
         label=args.label,
         text=text,
         source=args.source,
         provenance=args.provenance,
+        passage=passage,
     )
     if structured is not None or raw is not None:
         record = load_json(path, {})
@@ -1521,15 +1539,19 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 or item.get("requested_sources") != [claim["source"]]):
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
         resolved.append((claim, item, provenance))
+    supported = {(receipt.get("source"), receipt.get("provenance"), receipt.get("passage"))
+                 for receipt in load_captures(root) if receipt.get("kind") == "evidence"}
     for claim, item, provenance in resolved:
         key = [claim["source"], provenance, claim["passage"]]
-        if key in item.setdefault("claimed", []):
+        if key in item.setdefault("claimed", []) and tuple(key) in supported:
             continue
         receipt_path = capture_record(root, kind="evidence",
             label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
-            source=claim["source"], provenance=provenance)
-        item["claimed"].append(key)
+            source=claim["source"], provenance=provenance, passage=claim["passage"])
+        if key not in item["claimed"]:
+            item["claimed"].append(key)
+        supported.add(tuple(key))
         if claim["passage"] not in item["support"]:
             item["support"].append(claim["passage"])
         receipt = load_json(receipt_path, {})
@@ -2005,6 +2027,17 @@ def load_captures(root: Path) -> list[dict]:
                 source = Path(str(raw.get("path", "")))
                 if not source.is_file() or sha256(source) != raw.get("sha256"):
                     die(f"capture snapshot missing or corrupt: {source}")
+            if item.get("kind") in ("evidence", "prestate"):
+                passage = item.get("passage")
+                if passage is None:
+                    # Keep old captures available without presenting unchecked text
+                    # as support. Recapture with a passage when a claim relies on it.
+                    item["kind"] = "record"
+                else:
+                    held_path = tool.get("text_path") or item.get("raw", {}).get("path")
+                    held = Path(held_path).read_bytes() if held_path else item.get("text", "").encode("utf-8")
+                    if not isinstance(passage, str) or not passage.strip() or passage.encode("utf-8") not in held:
+                        die(f"capture lacks its supporting passage: {item['_path']}")
             records.append(item)
     records.sort(key=lambda item: item.get("captured_at", ""))
     return records
@@ -2608,6 +2641,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         die("capture belongs to a different park generation; recapture for this run")
     evidence = [item for item in captures if item.get("kind") == "evidence"]
     prestate = [item for item in captures if item.get("kind") == "prestate"]
+    retained_records = [item for item in captures if item.get("kind") == "record"]
     propagation_items = [item for item in captures if item.get("kind") == "propagation"]
     verifier_items = [item for item in captures if item.get("kind") == "verifier"]
     if not propagation_items:
@@ -2802,6 +2836,15 @@ def cmd_build(args: argparse.Namespace) -> int:
                 f"ranges `{json.dumps(receipt['changed_ranges'], separators=(',', ':'))}`"
             )
             lines.extend(["", fenced(receipt["unified_diff"], "diff"), ""])
+
+    if retained_records:
+        lines.extend(["", "## Retained records (not claim support)", "",
+                      "Raw bytes, caller contracts and legacy unchecked captures are retained here. "
+                      "They do not establish a factual claim or pre-state; recapture supporting passages "
+                      "as evidence/prestate before relying on them.", ""])
+        for item in retained_records:
+            lines.extend([f"### {item['label']} — `{item.get('source') or 'session record'}`",
+                          "", fenced(item["text"]), ""])
 
     lines.extend(["", "## Relevant pre-state receipts", ""])
     if prestate:
@@ -3426,7 +3469,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     capture = subparsers.add_parser("capture", help="capture review evidence immediately")
     capture.add_argument(
-        "--kind", required=True, choices=("evidence", "prestate", "propagation", "enumeration")
+        "--kind", required=True, choices=("evidence", "prestate", "record", "propagation", "enumeration")
     )
     capture.add_argument("--label", required=True)
     capture.add_argument("--source")
@@ -3438,7 +3481,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--cwd", help="absolute working directory for --mutation-for")
     capture.add_argument("--exit-status", type=int, help="actual mutation command exit status")
     capture.add_argument("--raw-file", help="retain complete raw bytes with LF/per-file record counts")
-    capture.add_argument("--passage", help="literal text the captured output must contain; refused without it")
+    capture.add_argument("--passage", help="required supporting text for evidence/prestate; raw files without it are retained as records")
     capture.add_argument(
         "--provenance", choices=("primary", "secondary", "unverified")
     )

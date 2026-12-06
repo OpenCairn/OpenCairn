@@ -257,7 +257,7 @@ class TargetedCompletionTests(unittest.TestCase):
 
     def test_added_capture_requires_rebuild(self):
         captured = self.run_review("capture", "--kind", "evidence", "--label", "late",
-                                   "--source", "fixture", "--provenance", "primary", stdin="Late evidence.")
+                                   "--source", "fixture", "--provenance", "primary", "--passage", "Late evidence.", stdin="Late evidence.")
         self.assertEqual(captured.returncode, 0, captured.stderr)
         result = self.record()
         self.assertNotEqual(result.returncode, 0)
@@ -302,7 +302,7 @@ class TargetedCompletionTests(unittest.TestCase):
         attest = "".join(f"ATTEST {item['sha256']} {item['path']}\n" for item in first["full_read"])
         old_report = attest + self.report
         captured = self.run_review("capture", "--kind", "evidence", "--label", "new packet fact",
-                                   "--source", "fixture", "--provenance", "primary", stdin="A new review input.")
+                                   "--source", "fixture", "--provenance", "primary", "--passage", "A new review input.", stdin="A new review input.")
         self.assertEqual(captured.returncode, 0, captured.stderr)
         self.build()
         second = json.loads((self.root / "review-brief-manifest.json").read_text())
@@ -375,7 +375,7 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertIn(str(companion), missing.stderr)
         self.assertIn("Dependency coverage", missing.stderr)
         captured = self.run_review("capture", "--kind", "prestate", "--source", str(companion),
-                                   "--label", "companion", stdin=companion.read_text())
+                                   "--label", "companion", "--passage", "A supporting pre-state passage.", stdin=companion.read_text())
         self.assertEqual(captured.returncode, 0, captured.stderr)
         covered = self.run_review(*args)
         self.assertEqual(covered.returncode, 0, covered.stderr)
@@ -392,7 +392,7 @@ class TargetedCompletionTests(unittest.TestCase):
         missing = self.run_review(*args)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("missing_remote_mutation", missing.stderr)
-        captured = self.run_review("capture", "--kind", "evidence", "--source", "simulated fixture",
+        captured = self.run_review("capture", "--kind", "record", "--source", "simulated fixture",
             "--provenance", "unverified", "--label", "remote transfer fixture", "--mutation-for", remote,
             "--command", "scp local-fixture fixture-host:/opt/tool", "--cwd", str(self.base), "--exit-status", "0",
             stdin="A simulated command receipt for the isolated fixture; no remote action is executed.")
@@ -406,7 +406,7 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(self.run_review("classify", "--vault", str(self.vault), "--path", str(self.log),
             "--semantic", "--targeted", "--inspection-target", "Session 1").returncode, 0)
         args = ["build", "--vault", str(self.vault), "--session-log", str(self.log), "--number", "1", "--check-dependencies"]
-        captured = self.run_review("capture", "--kind", "evidence", "--source", "simulated fixture",
+        captured = self.run_review("capture", "--kind", "record", "--source", "simulated fixture",
             "--provenance", "unverified", "--label", "shared transfer fixture",
             *[arg for remote in remotes for arg in ("--mutation-for", remote)],
             "--command", "rsync local-fixture fixture-host:/opt/", "--cwd", str(self.base), "--exit-status", "0",
@@ -417,7 +417,7 @@ class TargetedCompletionTests(unittest.TestCase):
 
     def test_build_prints_section_byte_counts_and_embeds_only_the_latest_propagation(self):
         payload = "bulk evidence line\n" * 400
-        for kind, extra, text in (("evidence", ["--source", "fixture", "--provenance", "unverified"], payload),
+        for kind, extra, text in (("evidence", ["--source", "fixture", "--provenance", "unverified", "--passage", "bulk evidence line"], payload),
                                   ("propagation", [], "LATER-ROUND propagation result.")):
             self.assertEqual(self.run_review("capture", "--kind", kind, "--label", "bulk", *extra,
                                              stdin=text).returncode, 0)
@@ -431,6 +431,81 @@ class TargetedCompletionTests(unittest.TestCase):
         brief = self.brief.read_text()
         self.assertIn("LATER-ROUND propagation result.", brief)
         self.assertNotIn("Checked empty enumeration.", brief)
+
+    def test_manual_support_cannot_omit_or_blank_its_passage(self):
+        before = set((self.root / "captures").glob("*.json"))
+        for kind in ("evidence", "prestate"):
+            for provenance in ("primary", "secondary", "unverified"):
+                for extra in ([], ["--passage", ""], ["--passage", " \n"]):
+                    with self.subTest(kind=kind, provenance=provenance, extra=extra):
+                        result = self.run_review("capture", "--kind", kind, "--source", "fixture",
+                            "--label", "Deployment completed", "--provenance", provenance,
+                            *extra, stdin="Startup only; no deployment result.\n")
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("--passage", result.stderr)
+        self.assertEqual(set((self.root / "captures").glob("*.json")), before)
+
+    def test_manual_support_retains_matching_passage_for_both_kinds(self):
+        for kind in ("evidence", "prestate"):
+            rejected = self.run_review("capture", "--kind", kind, "--source", "fixture",
+                "--label", "Observed result", "--provenance", "primary",
+                "--passage", "DEPLOYED revision abc", stdin="Startup only; no deployment result.\n")
+            self.assertEqual(rejected.returncode, 1, rejected.stdout)
+            result = self.run_review("capture", "--kind", kind, "--source", "fixture",
+                "--label", "Observed result", "--provenance", "primary",
+                "--passage", "DEPLOYED revision abc", stdin="Invocation: deploy\nDEPLOYED revision abc\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads(Path(result.stdout.strip().split("Receipt: ", 1)[1]).read_text())
+            self.assertEqual(receipt["kind"], kind)
+            self.assertEqual(receipt["passage"], "DEPLOYED revision abc")
+        self.build()
+        brief = self.brief.read_text()
+        self.assertIn("DEPLOYED revision abc", brief.split("## Relevant pre-state receipts", 1)[1]
+                      .split("## Out-of-band evidence", 1)[0])
+        self.assertIn("DEPLOYED revision abc", brief.split("## Out-of-band evidence", 1)[1])
+
+    def test_records_and_legacy_unchecked_captures_are_not_claim_support(self):
+        result = self.run_review("capture", "--kind", "record", "--source", "caller contract",
+            "--label", "Acceptance criteria", stdin="Preserve unfinished tasks.\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Earlier generations can be reopened, but unchecked text is not promoted to evidence.
+        for kind in ("evidence", "prestate"):
+            (self.root / "captures" / ("legacy-" + kind + ".json")).write_text(json.dumps({
+                "schema": 1, "run_generation": self.root.name, "kind": kind,
+                "captured_at": "2001-01-01", "label": "Earlier unchecked receipt",
+                "source": "fixture", "provenance": "primary", "text": "UNCHECKED " + kind}))
+        built = self.run_review("build", "--vault", str(self.vault), "--session-log", str(self.log), "--number", "1")
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertIn("sources drawn on 0 → excerpts embedded 0", built.stdout)
+        brief = self.brief.read_text()
+        records = brief.split("## Retained records (not claim support)", 1)[1].split("## Relevant pre-state", 1)[0]
+        self.assertIn("Preserve unfinished tasks.", records)
+        self.assertIn("UNCHECKED evidence", records)
+        self.assertIn("UNCHECKED prestate", records)
+        self.assertNotIn("UNCHECKED", brief.split("## Relevant pre-state", 1)[1])
+        self.assertNotEqual(self.run_review("capture", "--kind", "record", "--label", "bad",
+            "--passage", "text", stdin="text").returncode, 0)
+
+    def test_raw_retention_is_separate_from_raw_passage_support(self):
+        raw = self.base / "native-output.bin"
+        raw.write_bytes(b"\xff\x00DEPLOYED revision abc\r\n")
+        for kind in ("evidence", "prestate"):
+            result = self.run_review("capture", "--kind", kind, "--source", "fixture",
+                "--label", "Raw receipt", "--provenance", "primary", "--raw-file", str(raw))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads(Path(result.stdout.strip().split("Receipt: ", 1)[1]).read_text())
+            self.assertEqual(receipt["kind"], "record")
+            self.assertEqual(Path(receipt["raw"]["path"]).read_bytes(), raw.read_bytes())
+        built = self.run_review("build", "--vault", str(self.vault), "--session-log", str(self.log), "--number", "1")
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertIn("sources drawn on 0 → excerpts embedded 0", built.stdout)
+        for passage, expected in (("DEPLOYED revision xyz", 1), ("DEPLOYED revision abc", 0)):
+            result = self.run_review("capture", "--kind", "evidence", "--source", "fixture",
+                "--label", "Raw support", "--provenance", "primary", "--raw-file", str(raw), "--passage", passage)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.build()
+        evidence = self.brief.read_text().split("## Out-of-band evidence", 1)[1].split("## Session write ledger", 1)[0]
+        self.assertIn("DEPLOYED revision abc", evidence)
 
     def test_empty_capture_is_refused(self):
         result = self.run_review("capture", "--kind", "evidence", "--label", "user authorisation",
@@ -515,6 +590,21 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(Path(waited["raw_path"]).read_bytes(), (encoded_lines[3] + "\r\n").encode("utf-8"))
         self.assertIn("A later supporting paragraph.", Path(waited["text_path"]).read_text())
         self.assertTrue(any(item["call_id"] == "read-1" for item in index["records"]))
+        self.build()
+        self.assertIn(passage, self.brief.read_text().split("## Out-of-band evidence", 1)[1])
+        # A pre-upgrade claimed key must not suppress a freshly revalidated receipt.
+        old_path, = (self.root / "captures").glob("evidence-*.json")
+        old_receipt = json.loads(old_path.read_text())
+        del old_receipt["passage"]
+        old_path.write_text(json.dumps(old_receipt))
+        repeated = self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        upgraded = [json.loads(p.read_text()) for p in (self.root / "captures").glob("evidence-*.json")]
+        self.assertEqual(sum(p.get("passage") == passage for p in upgraded), 1)
+        self.assertEqual(self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims)).returncode, 0)
+        self.assertEqual(len(list((self.root / "captures").glob("evidence-*.json"))), 2)
+        self.build()
+        self.assertIn(passage, self.brief.read_text().split("## Out-of-band evidence", 1)[1])
         self.assertEqual(self.run_review("capture-tools", "--transcript", str(transcript)).returncode, 0)
         self.assertEqual(len(json.loads((self.root / "tool-source-index.json").read_text())["records"]), 3)
 

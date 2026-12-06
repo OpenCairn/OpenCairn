@@ -77,7 +77,7 @@
       "source": ".claude/commands/goodnight.md",
       "render": "codex/skills/goodnight/SKILL.md",
       "source_sha256": "bebe719287aad17936db6e8c1ef4319a62a2d59423792f82e05b8be86c522f4f",
-      "render_sha256": "50db7a3a02e701e8684feba8cf665e144eadd1dca8c3973723c75dff2b936524"
+      "render_sha256": "167204fa1bc0b4c9f7dc43fff96cdaa459e3a75a3c06a1cab317bd4a7e3d6ff8"
     },
     "guillotines": {
       "source": ".claude/commands/guillotines.md",
@@ -293,7 +293,7 @@
       "source": ".claude/commands/_closeout.md",
       "render": "codex/skills/_closeout.md",
       "source_sha256": "338f66fe3203253fe58f6a289b5594f8373bb53567d05f2fdc028476840919b0",
-      "render_sha256": "d5b76c7d1adbae1bca9207879ca8863f10296c004e2c923d669d54f2b456ca7b"
+      "render_sha256": "ced9357d956b4f41143fcc2e5aa01c9c5ced2b0a0a31a0ce4d16d267c1e837e2"
     }
   }
 }

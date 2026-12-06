@@ -98,7 +98,7 @@ class CloseoutCallerTests(unittest.TestCase):
         result = self.helper(*args)
         self.assertIn('RESULT: PASS', result.stdout)
         self.capture_propagation(f'goodnight-{log.stem}', needle='Continue fixture task')
-        self.helper('capture', '--kind', 'evidence', '--source', 'goodnight caller contract',
+        self.helper('capture', '--kind', 'record', '--source', 'goodnight caller contract',
                     '--label', 'Goodnight acceptance checks', '--provenance', 'primary',
                     body='Preserve unfinished tasks and the pre-routing plan; export only after clean review.\n')
         result = self.helper('build', '--vault', self.vault, '--session-log', log, '--number', '1')
