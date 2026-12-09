@@ -1,11 +1,11 @@
 ---
 name: transcribe
-description: Transcribe audio files or YouTube videos locally with Parakeet GGUF by default for English, WhisperX fallback, and optional speaker diarisation
+description: Transcribe audio files or YouTube videos locally with Cohere Transcribe 2.0 GGUF (via Handy) by default for English, WhisperX fallback, and optional speaker diarisation
 ---
 
 # Transcribe — Audio to Text
 
-Transcribe audio files locally. Handy Parakeet V3 GGUF is the default for English; WhisperX is available for retries, other languages, or when Handy/GPU support is unavailable. Both paths use WhisperX alignment and optional pyannote diarisation.
+Transcribe audio files locally. Handy with Cohere Transcribe 2.0 GGUF (Q8_0) is the default for English; WhisperX is available for retries, other languages, or when Handy/GPU support is unavailable. Both paths use WhisperX alignment and optional pyannote diarisation.
 
 ## When to use
 
@@ -88,7 +88,7 @@ A published transcript (podcast show site, Substack, official transcript page) i
    ```bash
    ~/venvs/whisperx/bin/python3 -c "import torch; print(torch.cuda.is_available())"
    ```
-   `False` means this WhisperX/PyTorch path cannot use CUDA; it does not mean the machine has no usable GPU. Parakeet GGUF uses a separate Vulkan/Metal backend. Verify its actual bound backend and device in the model-load log before claiming acceleration; a selected Auto setting or enumerated GPU alone is insufficient.
+   `False` means this WhisperX/PyTorch path cannot use CUDA; it does not mean the machine has no usable GPU. Handy GGUF uses a separate Vulkan/Metal backend. Verify its actual bound backend and device in the model-load log before claiming acceleration; a selected Auto setting or enumerated GPU alone is insufficient.
 7. Determine if diarisation was requested (check for `--diarize`, `--diarise`, `--speakers`, `--min-speakers`, or `--max-speakers` in arguments — any of these enables diarisation).
 8. If diarisation requested, verify HF token is available:
    ```bash
@@ -106,7 +106,7 @@ If the default Handy route is unavailable or fails its GPU-binding check, retry 
 
 For the Handy route, first verify `handy --help` advertises `--transcribe-file` and `--json`, and the requested GGUF model is already installed. Do not change live dictation settings or download/install software implicitly. Keep the normal WhisperX prerequisites: this route still uses its alignment and diarisation environment.
 
-Convert the complete input with ffmpeg to **16kHz mono signed 16-bit PCM WAV**, using a unique scratch directory outside the vault. Run `../scripts/handy-gguf.py` with `~/venvs/whisperx/bin/python3`, passing the WAV and a fresh scratch JSON path as positional arguments. The helper keeps all audio, divides it at quiet points near 30 seconds, transcribes through Handy, and returns timed chunk text. Set `TRANSCRIBE_INPUT` to that same converted WAV, `TRANSCRIBE_GGUF_JSON` to that JSON path, and `TRANSCRIBE_ENGINE=handy-gguf` in the Phase 2 exec call. Resolve the helper relative to this skill/command file, not the working directory.
+Convert the complete input with ffmpeg to **16kHz mono signed 16-bit PCM WAV**, using a unique scratch directory outside the vault. Run `../scripts/handy-gguf.py` with `~/venvs/whisperx/bin/python3`, passing the WAV and a fresh scratch JSON path as positional arguments and `--model handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf`. The helper's own default stays Parakeet TDT 0.6B v3; omit `--model` only when Cohere Transcribe 2.0 is not installed. The helper keeps all audio, divides it at quiet points near 30 seconds, transcribes through Handy, and returns timed chunk text. Set `TRANSCRIBE_INPUT` to that same converted WAV, `TRANSCRIBE_GGUF_JSON` to that JSON path, and `TRANSCRIBE_ENGINE=handy-gguf` in the Phase 2 exec call. Resolve the helper relative to this skill/command file, not the working directory.
 
 The helper records the actual backend, durations and logs, and fails if a GPU binding is not verified. Use `--allow-cpu` only for an intentional CPU run; do not label that accelerated. Its text includes Handy's configured custom-word corrections, so record vocabulary/configuration when comparing engines. Chunk bounds are approximate: run the alignment below before presenting timestamps. Empty chunks may represent silence; inspect the source if they contain speech. Keep the existing output formatting, cleanup and locked-save rules, and use the actual `model` field in the transcript header.
 
