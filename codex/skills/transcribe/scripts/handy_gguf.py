@@ -4,10 +4,12 @@
 Output and diagnostics must be scratch paths outside the vault. Chunk bounds
 are approximate; run WhisperX alignment before presenting word timestamps.
 
-A chunk on which Handy fails or times out (for example a decoder stuck repeating
-itself until the token cap) is split at its quietest point near the middle and
-each half retried, down to MIN_SPLIT_SECONDS; the same audio always fails the
-same way, so a plain retry would not help. Split chunks are listed in the output.
+A chunk on which Handy fails or times out is split at its quietest point in its
+middle third and each half retried; a chunk shorter than 2 * MIN_SPLIT_SECONDS
+is not split again and fails. A decoder stuck repeating itself until the token
+cap fails the same way on the same audio, so a plain retry would not help; other
+failures (timeouts, GPU contention) are split too. Split chunks are listed in
+the output.
 """
 import argparse
 import hashlib
