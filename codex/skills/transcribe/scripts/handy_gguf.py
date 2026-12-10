@@ -3,6 +3,11 @@
 
 Output and diagnostics must be scratch paths outside the vault. Chunk bounds
 are approximate; run WhisperX alignment before presenting word timestamps.
+
+A chunk on which Handy fails or times out (for example a decoder stuck repeating
+itself until the token cap) is split at its quietest point near the middle and
+each half retried, down to MIN_SPLIT_SECONDS; the same audio always fails the
+same way, so a plain retry would not help. Split chunks are listed in the output.
 """
 import argparse
 import hashlib
@@ -16,6 +21,7 @@ import wave
 import numpy as np
 
 MODEL = 'handy-computer/parakeet-tdt-0.6b-v3-gguf/parakeet-tdt-0.6b-v3-Q8_0.gguf'
+MIN_SPLIT_SECONDS = 5
 
 
 def chunk_bounds(audio, rate=16000):
@@ -30,6 +36,13 @@ def chunk_bounds(audio, rate=16000):
         start = end
     bounds.append(len(audio))
     return list(zip(bounds, bounds[1:]))
+
+
+def quiet_split(audio, a, b, rate=16000):
+    """Quietest 200ms window in the middle third of [a, b); returns its centre."""
+    candidates = np.arange(a + (b - a) // 3, b - (b - a) // 3 - 3200, 1600)
+    return int(min(candidates, key=lambda x: float(np.mean(
+        audio[x:x + 3200].astype(float) ** 2)))) + 1600
 
 
 def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
@@ -47,21 +60,35 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
     inference_seconds = 0
     backends = set()
     started = time.monotonic()
-    for i, (a, b) in enumerate(chunk_bounds(audio)):
-        path = scratch / f'{i:04d}.wav'
+    split = []
+
+    def run(label, a, b):
+        nonlocal inference_seconds
+        path = scratch / f'{label}.wav'
         with wave.open(str(path), 'wb') as wav:
             wav.setnchannels(1)
             wav.setsampwidth(2)
             wav.setframerate(16000)
             wav.writeframes(audio[a:b].tobytes())
-        result = subprocess.run(
-            [handy, '--transcribe-file', str(path), '--model', model, '--json'],
-            capture_output=True, text=True, timeout=120,
-        )
-        (scratch / f'{i:04d}.log').write_text(result.stderr)
-        (scratch / f'{i:04d}.jsonl').write_text(result.stdout)
-        if result.returncode:
-            raise RuntimeError(f'Handy failed on chunk {i}; see {scratch}')
+        try:
+            result = subprocess.run(
+                [handy, '--transcribe-file', str(path), '--model', model, '--json'],
+                capture_output=True, text=True, timeout=120,
+            )
+            failed = result.returncode != 0
+            (scratch / f'{label}.log').write_text(result.stderr)
+            (scratch / f'{label}.jsonl').write_text(result.stdout)
+        except subprocess.TimeoutExpired:
+            failed = True
+            (scratch / f'{label}.log').write_text('timed out after 120s\n')
+        if failed:
+            if (b - a) / 16000 < 2 * MIN_SPLIT_SECONDS:
+                raise RuntimeError(f'Handy failed on chunk {label}, too short to split further; see {scratch}')
+            m = quiet_split(audio, a, b)
+            split.append({'chunk': label, 'start': a / 16000, 'end': b / 16000, 'at': m / 16000})
+            run(label + 'a', a, m)
+            run(label + 'b', m, b)
+            return
         lines = [line for line in result.stdout.splitlines() if line.strip().startswith('{')]
         row = json.loads(lines[-1])
         backend = row.get('bound_backend', '')
@@ -71,11 +98,14 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
             raise RuntimeError(f'No verified GPU binding ({backend!r}); see {scratch}. '
                                'Use --allow-cpu only for a deliberate CPU run.')
         if row.get('model') != model or not isinstance(row.get('text'), str):
-            raise RuntimeError(f'Unexpected model/output on chunk {i}; see {scratch}')
+            raise RuntimeError(f'Unexpected model/output on chunk {label}; see {scratch}')
         if abs(row['audio_secs'] - (b - a) / 16000) > 0.1:
-            raise RuntimeError(f'Audio duration mismatch on chunk {i}; see {scratch}')
+            raise RuntimeError(f'Audio duration mismatch on chunk {label}; see {scratch}')
         inference_seconds += row['transcribe_ms'][0] / 1000
         segments.append({'start': a / 16000, 'end': b / 16000, 'text': row['text']})
+
+    for i, (a, b) in enumerate(chunk_bounds(audio)):
+        run(f'{i:04d}', a, b)
     result = {
         'segments': segments, 'language': 'en', 'model': model,
         'engine_metadata': {
@@ -83,6 +113,7 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
             'audio_sha256': hashlib.sha256(audio.tobytes()).hexdigest(),
             'inference_seconds': inference_seconds, 'wall_seconds': time.monotonic() - started,
             'diagnostics': str(scratch), 'segmentation': 'quiet-boundary chunks; no audio discarded',
+            'split_chunks': split,
             'language': 'English source required by this adapter; not detected',
         },
     }
