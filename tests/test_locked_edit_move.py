@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -678,6 +679,38 @@ class LockedEditMoveTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.move_receipts(), [])
+
+    def test_mkdir_move_preserves_exactly_the_preexisting_locks(self):
+        # No flock. Advance the deadline after one retry without a ten-second wait.
+        for name in ("bash", "python3", "dirname", "basename", "mktemp", "cat",
+                     "mkdir", "rmdir", "rm", "tr", "sed"):
+            (self.bin_dir / name).symlink_to(shutil.which(name))
+        for name, body in {
+            "date": 'if [ -f "$TMPDIR/tick" ]; then echo 20; else echo 0; fi',
+            "sleep": ': > "$TMPDIR/tick"',
+        }.items():
+            command = self.bin_dir / name
+            command.write_text("#!/bin/bash\n" + body + "\n")
+            command.chmod(0o755)
+
+        for mask in range(4):
+            with self.subTest(mask=mask), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                source = self.vault / "Old" / f"Case{mask}.md"
+                destination = self.vault / "New" / source.name
+                source.write_text("original\n")
+                locks = [p.with_name(f".{p.name}.lock.d") for p in (source, destination)]
+                held = {path for i, path in enumerate(locks) if mask & (1 << i)}
+                for path in held:
+                    path.mkdir()
+                result = self.run_move(source, destination, PATH=str(self.bin_dir), TMPDIR=tmp)
+                self.assertEqual(result.returncode, int(bool(held)), result.stderr)
+                if held:
+                    self.assertIn("Failed to acquire lock", result.stderr)
+                self.assertEqual({p for p in locks if p.exists()}, held)
+                self.assertEqual(source.exists(), bool(held))
+                self.assertEqual(destination.exists(), not held)
+                self.assertEqual((source if held else destination).read_text(), "original\n")
+                self.assertEqual(list(Path(tmp).glob("locked-edit-*")), [])
 
     def test_concurrent_moves_serialize_on_the_source_lock(self) -> None:
         source = self.vault / "Old" / "Incident.md"

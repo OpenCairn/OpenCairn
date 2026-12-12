@@ -226,22 +226,17 @@ if [ "$MODE" = "--move" ]; then
     MOVE_SNAPSHOT="$(mktemp "${TMPDIR:-/tmp}/locked-edit-move-snapshot.XXXXXX")"
     MOVE_SOURCE_COPY="$(mktemp "${TMPDIR:-/tmp}/locked-edit-move-source.XXXXXX")"
     _MOVE_LOCK_MODE=""
-    _MOVE_LOCK_DIR_1=""
-    _MOVE_LOCK_DIR_2=""
-
-    _move_unlock_pair() {
-        if [ "${_MOVE_LOCK_MODE:-}" = "flock" ]; then
-            { exec 8>&-; } 2>/dev/null || true
-            { exec 9>&-; } 2>/dev/null || true
-        elif [ "${_MOVE_LOCK_MODE:-}" = "mkdir" ]; then
-            [ -z "${_MOVE_LOCK_DIR_2:-}" ] || rmdir "$_MOVE_LOCK_DIR_2" 2>/dev/null || true
-            [ -z "${_MOVE_LOCK_DIR_1:-}" ] || rmdir "$_MOVE_LOCK_DIR_1" 2>/dev/null || true
-        fi
-        _MOVE_LOCK_MODE=""
-    }
+    _MOVE_HELD_DIRS=()
 
     _move_cleanup() {
-        _move_unlock_pair
+        local dir
+        if [ "$_MOVE_LOCK_MODE" = "flock" ]; then
+            { exec 8>&-; } 2>/dev/null || true
+            { exec 9>&-; } 2>/dev/null || true
+        fi
+        for dir in "${_MOVE_HELD_DIRS[@]:-}"; do
+            [ -z "$dir" ] || rmdir "$dir" 2>/dev/null || true
+        done
         rm -f "$MOVE_META" "$MOVE_REFS" "$MOVE_CODE_REFS" "$MOVE_SNAPSHOT" "$MOVE_SOURCE_COPY"
     }
     trap '_move_cleanup' EXIT
@@ -383,17 +378,13 @@ PY
         exec 9>"$MOVE_LOCK_2"
         flock -w 10 9 || { echo "Failed to acquire lock for $MOVE_LOCK_2" >&2; exit 1; }
     else
-        _MOVE_LOCK_MODE="mkdir"
-        _MOVE_LOCK_DIR_1="${MOVE_LOCK_1}.d"
-        _MOVE_LOCK_DIR_2="${MOVE_LOCK_2}.d"
         MOVE_DEADLINE=$(( $(date +%s) + 10 ))
-        while ! mkdir "$_MOVE_LOCK_DIR_1" 2>/dev/null; do
-            [ "$(date +%s)" -lt "$MOVE_DEADLINE" ] || { echo "Failed to acquire lock for $MOVE_LOCK_1" >&2; exit 1; }
-            sleep 1
-        done
-        while ! mkdir "$_MOVE_LOCK_DIR_2" 2>/dev/null; do
-            [ "$(date +%s)" -lt "$MOVE_DEADLINE" ] || { echo "Failed to acquire lock for $MOVE_LOCK_2" >&2; exit 1; }
-            sleep 1
+        for lock in "$MOVE_LOCK_1" "$MOVE_LOCK_2"; do
+            while ! mkdir "${lock}.d" 2>/dev/null; do
+                [ "$(date +%s)" -lt "$MOVE_DEADLINE" ] || { echo "Failed to acquire lock for $lock" >&2; exit 1; }
+                sleep 1
+            done
+            _MOVE_HELD_DIRS+=("${lock}.d")
         done
     fi
 
@@ -933,9 +924,6 @@ PY
     # The receipt above is evidence, not success: the move is still unverified.
     [ -z "$MOVE_POSTCHECK" ] || exit 1
 
-    _move_unlock_pair
-    trap - EXIT
-    rm -f "$MOVE_META" "$MOVE_REFS" "$MOVE_SNAPSHOT" "$MOVE_SOURCE_COPY"
     echo "Locked move applied: $MOVE_SOURCE_ABS -> $MOVE_DESTINATION_ABS"
     exit 0
 fi
