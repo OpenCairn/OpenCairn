@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Portable file locking library
-# Source this from scripts that need file locking.
-# Provides _lock() and _unlock() functions.
-#
 # Usage:
 #   source "$(dirname "$0")/lib-lock.sh"
 #   _lock "/path/to/.lock" 10
@@ -63,22 +59,27 @@ _read_stdin_content() {
 }
 
 _lock() {
-    _LOCK_FILE="$1"
-    local timeout="${2:-10}"
+    local file="$1" timeout="${2:-10}"
+    if [ -n "${_LOCK_MODE:-}" ]; then
+        echo "Lock already held. Release it before acquiring another." >&2
+        return 1
+    fi
     if command -v flock &>/dev/null; then
+        exec 9>"$file" || return 1
+        if ! flock -w "$timeout" 9; then
+            exec 9>&-
+            echo "Lock timeout after ${timeout}s" >&2
+            return 1
+        fi
         _LOCK_MODE="flock"
-        exec 9>"$_LOCK_FILE"
-        flock -w "$timeout" 9 || { echo "Lock timeout after ${timeout}s" >&2; return 1; }
-        trap '_unlock' EXIT
     else
-        _LOCK_MODE="mkdir"
-        _LOCK_DIR="${_LOCK_FILE}.d"
+        local dir="${file}.d"
         local waited=0
-        while ! mkdir "$_LOCK_DIR" 2>/dev/null; do
+        while ! mkdir "$dir" 2>/dev/null; do
             if [ "$waited" -ge "$timeout" ]; then
                 local owner="unknown"
-                if [ -r "$_LOCK_DIR/owner" ]; then
-                    owner="$(sed -n '1p' "$_LOCK_DIR/owner" 2>/dev/null || echo unknown)"
+                if [ -r "$dir/owner" ]; then
+                    owner="$(sed -n '1p' "$dir/owner" 2>/dev/null || echo unknown)"
                 fi
                 echo "Lock timeout after ${timeout}s (mkdir fallback; owner: $owner; no automatic stale-lock removal)" >&2
                 return 1
@@ -86,23 +87,27 @@ _lock() {
             sleep 1
             waited=$((waited + 1))
         done
+        _LOCK_DIR="$dir"
+        _LOCK_MODE="mkdir"
         printf 'pid=%s host=%s acquired=%s\n' \
             "$$" "${HOSTNAME:-$(uname -n 2>/dev/null || echo unknown)}" "$(date +%s)" \
-            > "$_LOCK_DIR/owner" 2>/dev/null || true
-        trap '_unlock' EXIT
+            > "$dir/owner" 2>/dev/null || true
     fi
+    trap '_unlock' EXIT
 }
 
-# _unlock branches on the mode recorded by _lock (NOT a fresh `command -v flock`
-# probe — PATH can differ between lock and unlock, which would release with the
-# wrong primitive and leak the lock).
+# PATH may change while the lock is held. Release only a successful acquisition,
+# using its original primitive. A second cleanup may race with a new owner.
 _unlock() {
-    if [ "${_LOCK_MODE:-}" = "flock" ]; then
-        # The group scopes the stderr redirect to the close. Written directly on
-        # `exec`, it would be permanent and silence the caller from here on.
-        { exec 9>&-; } 2>/dev/null || true
-    elif [ "${_LOCK_MODE:-}" = "mkdir" ]; then
-        rm -rf "${_LOCK_DIR:-}" 2>/dev/null || true
-    fi
+    case "${_LOCK_MODE:-}" in
+        flock) { exec 9>&-; } 2>/dev/null || true ;;
+        mkdir)
+            rm -f "$_LOCK_DIR/owner" 2>/dev/null || true
+            rmdir "$_LOCK_DIR" 2>/dev/null || true
+            unset _LOCK_DIR
+            ;;
+        *) return 0 ;;
+    esac
+    unset _LOCK_MODE
     trap - EXIT
 }
