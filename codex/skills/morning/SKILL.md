@@ -96,7 +96,8 @@ Read and present:
     lines=$(printf '%s\n' "$ids" | bounded rg --no-config -F -N --no-filename -g '*.md' -f - "{VAULT}"); rc=$?
     if [ "$rc" -gt 1 ]; then echo "Run records: not checked (rg exit $rc)"
     else found=$(printf '%s\n' "$lines" | rg --no-config -o -N '[\w-]+(?:\.[\w-]+)*' | LC_ALL=C sort -u)   # whole id tokens, so run-1 inside run-1-retry is not a match
-      printf '%s\n' "$ids" | while read -r id; do printf '%s\n' "$found" | grep -qxF -- "$id" || echo "UNRECORDED $id"; done; fi
+      LC_ALL=C comm -23 <(printf '%s\n' "$ids") <(printf '%s\n' "$found") | sed 's/^/UNRECORDED /'
+    fi
   fi
   ```
   Show each `UNRECORDED` id in the landscape. A run still in progress also appears, so read its ledger first; for a finished one, offer a retrospective record from its run directory (resume note, ledger). `no run directories found` (no unattended runs, or the roots are not configured) or no `UNRECORDED` line: skip silently. Report `not checked` as such, never as "all recorded".
