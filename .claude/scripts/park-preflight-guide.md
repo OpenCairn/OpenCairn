@@ -25,7 +25,7 @@ The bundle runs these commands sequentially, with a two-second per-command timeo
 - `date +%Y-%m-%dT%H:%M:%S%z TZ=%Z` captures local clock, date, UTC offset and timezone abbreviation.
 - `bash "$VAULT_PATH/.claude/scripts/resolve-vault.sh"` validates the configured vault. An unavailable or failed resolver leaves the vault unknown and skips dependent reads.
 - `bash "$RESOLVED_VAULT/.claude/scripts/session-ledger.sh" --read` reads the bound parent ledger, preserving its existing coverage and concurrent-session notices.
-- `rg --hidden --no-ignore --no-heading --line-number -e '^\s*[-*+]\s+\[ \]\s' -- "$RESOLVED_VAULT/01 Now/This Week.md"` and the same command for `Tickler.md` collect unchecked task candidates.
+- `rg --no-config --hidden --no-ignore --no-heading --line-number -e '^\s*[-*+]\s+\[ \]\s' -- "$RESOLVED_VAULT/01 Now/This Week.md"` and the same command for `Tickler.md` collect unchecked task candidates.
 
 The targets are those fixed planning files, not all task homes or the whole vault. Receipts retain argv, cwd, completion/timeout/command-error status, exit status, complete stdout/stderr, exact raw bytes as base64, elapsed milliseconds and output byte counts. Receipt output is not truncated; its scope is bounded by the selected commands and files. Timeouts terminate the process group and retain captured bytes. The bundle distinguishes checked-empty from missing file, no ledger, unknown session and command error. File hashes surround the ledger/task reads; changed sources do not become checked results. Resolver and ledger helper dependencies are hashed too. Ledger rows remain candidates for attribution, not a complete mutation census.
 

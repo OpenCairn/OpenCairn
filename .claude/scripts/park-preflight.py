@@ -24,7 +24,6 @@ def park_request(prompt):
     if not isinstance(prompt, str):
         return False
     prompt = prompt.strip()
-    # One direct command line. Questions, quotations and code are not requests.
     if re.fullmatch(r'[/$]park(?:[ \t]+--[^\n?`\'"<>]+)?', prompt):
         return True
     # Harness expansion metadata must lead the prompt, not occur in pasted prose.
@@ -139,7 +138,7 @@ def bundle(cwd, env, sid, provenance, timeout):
     for name in ['This Week.md', 'Tickler.md']:
         path = vault / '01 Now' / name
         before = source(path)
-        receipt = run(['rg', '--hidden', '--no-ignore', '--no-heading', '--line-number',
+        receipt = run(['rg', '--no-config', '--hidden', '--no-ignore', '--no-heading', '--line-number',
                        '-e', TASK_PATTERN, '--', str(path)], cwd, env, timeout)
         after = source(path)
         state = 'error'

@@ -349,6 +349,28 @@ class CloseoutSnippetTests(unittest.TestCase):
                     self.assertTrue(link.is_symlink())
                     self.assertFalse(target.exists())
 
+    def test_inline_closeout_scans_ignore_user_search_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / 'ripgreprc'
+            config.write_text('--invert-match\n')
+            env = {**os.environ, 'RIPGREP_CONFIG_PATH': str(config)}
+            for source in CLOSEOUTS:
+                scans = re.findall(r"`(rg [^`]+)`", source.read_text(encoding='utf-8'))
+                for marker, hit in [('pending', 'Pending approval'), ('last updated', 'Last updated yesterday')]:
+                    with self.subTest(source=source, scan=marker):
+                        command, = [scan for scan in scans if marker in scan.lower()]
+                        path = root / 'edited note.md'
+                        path.write_text('Unrelated text\n' + hit + '\n')
+                        argv = shlex.split(command)
+                        if '<doc>' in argv:
+                            argv[argv.index('<doc>')] = str(path)
+                        else:
+                            argv.append(str(path))
+                        result = subprocess.run(argv, env=env, text=True, capture_output=True, timeout=5)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), ['2:' + hit])
+
     def test_live_search_ignores_user_ripgrep_config(self):
         for source in PARKS:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:

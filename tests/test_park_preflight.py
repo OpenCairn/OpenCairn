@@ -114,6 +114,14 @@ class ParkPreflightTests(unittest.TestCase):
         self.assertIn('Alpha task', data['task_candidates'][0]['receipt']['stdout'])
         self.assertNotIn('Completed task', data['task_candidates'][0]['receipt']['stdout'])
 
+    def test_user_search_settings_cannot_invert_open_tasks(self):
+        config = self.root / 'ripgreprc'
+        config.write_text('--invert-match\n')
+        self.env['RIPGREP_CONFIG_PATH'] = str(config)
+        tasks = self.bundle()['task_candidates']
+        self.assertEqual([item['receipt']['stdout'].splitlines() for item in tasks],
+                         [['2:- [ ] Alpha task'], ['2:- [ ] Beta task']])
+
     def test_missing_and_checked_empty_are_distinct(self):
         self.ledger.unlink()
         self.week.write_text('# Empty\n- [x] done\n')
