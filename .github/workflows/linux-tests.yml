@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes ripgrep
-          python -m pip install "pytest>=9,<10"
+          python -m pip install "pytest>=9,<10" "numpy==2.3.5"
 
       - name: Check script permissions in the Git index
         run: python .github/scripts/check_script_modes.py
