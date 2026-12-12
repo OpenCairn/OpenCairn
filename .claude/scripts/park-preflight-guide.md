@@ -18,7 +18,7 @@ Codex can call the same helper at setup, in its first tool call:
 python3 "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/park-preflight.py" --manual --session-id "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 ```
 
-Manual mode returns the bundle directly as JSON and identifies the session source; with `--receipt <new path outside the vault>` it writes the bundle there and prints the same bounded summary. This is a normal tool call, not a Codex UserPromptSubmit hook or a claim that data arrived before its first model turn. Keep a dispatched writer's actual parent `OPENCAIRN_SESSION_ID` in that call.
+Manual mode returns the bundle directly as JSON and identifies the session source; with `--receipt <new path outside the vault>` it writes the bundle there and prints a summary under 2,048 bytes. Long paths can move out of the summary into the receipt, including the caller-supplied destination. The receipt digest stays in the summary. This is a normal tool call, not a Codex UserPromptSubmit hook or a claim that data arrived before its first model turn. Keep a dispatched writer's actual parent `OPENCAIRN_SESSION_ID` in that call.
 
 The bundle runs these commands sequentially, with a two-second per-command timeout by default (`--timeout` allows up to ten):
 

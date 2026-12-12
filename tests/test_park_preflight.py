@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -56,7 +55,7 @@ class ParkPreflightTests(unittest.TestCase):
 
     def hook_summary(self, **kwargs):
         stdout = self.invoke(**kwargs).stdout
-        self.assertLess(len(stdout), 10000)
+        self.assertLessEqual(len(stdout.rstrip('\n')), 9000)
         hook = json.loads(stdout)['hookSpecificOutput']
         self.assertEqual(hook['hookEventName'], 'UserPromptSubmit')
         label, body = hook['additionalContext'].split('\n', 1)
@@ -231,6 +230,11 @@ class ParkPreflightTests(unittest.TestCase):
         vault = deep / 'vault'
         shutil.move(str(self.vault), str(vault))
         self.env['VAULT_PATH'] = str(vault)
+        # An unusually long ASCII temp root can displace the escaped
+        # characters from bounded source paths. Exercise the receipt path too.
+        config = deep / 'config'
+        shutil.move(str(self.config), str(config))
+        self.env['CLAUDE_CONFIG_DIR'] = str(config)
         result = self.invoke()
         self.assertLess(len(result.stdout), 10000)
         summary = json.loads(json.loads(result.stdout)['hookSpecificOutput']['additionalContext'].split('\n', 1)[1])
@@ -242,27 +246,31 @@ class ParkPreflightTests(unittest.TestCase):
         data = json.loads(Path(summary['receipt']).read_bytes())
         self.assertEqual(data['vault']['path'], str(vault.resolve()))
 
-    def test_hook_output_cap_holds_for_any_summary(self):
-        spec = importlib.util.spec_from_file_location('park_preflight', SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        surface = {'state': 'checked_nonempty', 'path': 'p' * 5000, 'sha256': 'a' * 64,
-                   'command': {'status': 'completed', 'exit_status': 0, 'output_bytes': 1}, 'records': 1}
-        body = {'kind': 'park-preflight-summary', 'receipt': '/' + 'r' * 300, 'session': {'id': 's', 'source': 'x'},
-                'final_dedup_complete': False, 'action': 'fresh_read_and_dedup_before_writing',
-                'vault': dict(surface), 'ledger': dict(surface), 'task_candidates': [dict(surface)] * 2,
-                'dependencies': [dict(surface)] * 2}
-        shed = module.hook_output(body)
-        self.assertLessEqual(len(shed), module.HOOK_LIMIT)
-        self.assertLess(module.HOOK_LIMIT, 10000)
-        self.assertIn('r' * 300, shed)
-        self.assertNotIn('p' * 100, shed)
-        body['receipt'] = '/' + 'r' * 20000
-        last = module.hook_output(body)
-        self.assertLessEqual(len(last), module.HOOK_LIMIT)
-        notice = json.loads(json.loads(last)['hookSpecificOutput']['additionalContext'].split('\n', 1)[1])
+    def test_manual_summary_preserves_hashes_under_long_paths(self):
+        deep = self.root / ("é" * 100) / ("è" * 100) / ("ê" * 100)
+        deep.mkdir(parents=True)
+        vault = deep / 'vault'
+        shutil.move(str(self.vault), str(vault))
+        self.env['VAULT_PATH'] = str(vault)
+        receipt = deep / 'manual.json'
+        result = self.invoke(args=['--manual', '--receipt', str(receipt)])
+        self.assertLess(len(result.stdout.encode()), 2048)
+        summary = json.loads(result.stdout)
+        raw = receipt.read_bytes()
+        self.assertEqual(summary['receipt_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(summary['task_candidates'][0]['sha256'],
+                         hashlib.sha256((vault / '01 Now/This Week.md').read_bytes()).hexdigest())
+        self.assertEqual(json.loads(raw)['vault']['path'], str(vault.resolve()))
+
+    def test_hook_falls_back_to_setup_reads_when_receipt_path_exceeds_cap(self):
+        config = self.root.joinpath(*(["é" * 100] * 16))
+        config.mkdir(parents=True)
+        self.env['CLAUDE_CONFIG_DIR'] = str(config)
+        notice = self.hook_summary()
         self.assertEqual(notice['action'], 'run_normal_setup_reads')
         self.assertFalse(notice['final_dedup_complete'])
+        receipt, = (config / '.session-state').glob('*.park-preflight.*.json')
+        self.assertEqual(json.loads(receipt.read_bytes())['kind'], 'park-preflight')
 
     def test_hook_still_summarises_when_receipt_cannot_be_written(self):
         shutil.rmtree(self.state)

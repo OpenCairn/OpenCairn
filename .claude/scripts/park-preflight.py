@@ -18,6 +18,7 @@ SID_PATTERN = r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}'
 HOOK_LABEL = 'Park startup receipts (not final dedup):\n'
 # The harness shows the model only a short preview of hook output over 10,000 characters.
 HOOK_LIMIT = 9000
+MANUAL_LIMIT = 2048
 
 
 def park_request(prompt):
@@ -225,6 +226,28 @@ def summary(data, receipt_path, raw):
                              for item in data['dependencies']]}
 
 
+def manual_output(body):
+    """Keep the receipt verifiable when JSON escaping inflates repeated paths."""
+    def render():
+        return json.dumps(body, ensure_ascii=True, separators=(',', ':'))
+
+    text = render()
+    if len(text) + 1 >= MANUAL_LIMIT:
+        body['detail'] = 'paths_in_receipt'
+        for entry in (body['vault'], body['ledger'], *body['task_candidates'], *body['dependencies']):
+            entry.pop('path', None)
+        text = render()
+    if len(text) + 1 >= MANUAL_LIMIT:
+        # The caller supplied this exact destination via --receipt.
+        del body['receipt']
+        text = render()
+    if len(text) + 1 >= MANUAL_LIMIT:
+        return json.dumps({'kind': body['kind'], 'receipt_sha256': body['receipt_sha256'],
+                           'detail': 'omitted_for_size', 'final_dedup_complete': False,
+                           'action': 'run_normal_setup_reads'})
+    return text
+
+
 def hook_output(body, limit=HOOK_LIMIT):
     """Hook stdout never exceeds the limit: shed detail the receipt file keeps instead."""
     def render(value):
@@ -304,9 +327,9 @@ def main():
         except (OSError, ValueError) as exc:
             print(f'ERROR: receipt not written: {exc}', file=sys.stderr)
             return 2
-        output = summary(data, args.receipt.absolute(), raw)
+        print(manual_output(summary(data, args.receipt.absolute(), raw)))
     elif args.manual:
-        output = data
+        print(json.dumps(data, ensure_ascii=True))
     else:
         # The complete bundle goes beside the session ledger; only a bounded summary enters context.
         config = Path(env.get('CLAUDE_CONFIG_DIR') or str(Path.home() / '.claude'))
@@ -320,8 +343,6 @@ def main():
             output = summary(data, None, None)
             output['receipt_error'] = bounded(exc)
         print(hook_output(output))
-        return 0
-    print(json.dumps(output, ensure_ascii=True))
     return 0
 
 
