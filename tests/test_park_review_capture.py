@@ -653,6 +653,41 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertIn(passage, self.brief.read_text())
         self.assertNotIn("UNCLAIMED", self.brief.read_text())
 
+    def test_tool_receipts_reconcile_after_interrupted_capture(self):
+        url = "https://example.invalid/status"
+        passage = "Status confirmed"
+        transcript = self.base / "returns.jsonl"
+        calls = ["read-a", "read-b"]
+        transcript.write_text("\n".join(json.dumps(event) for ident in calls for event in (
+            {"type": "function_call", "call_id": ident, "name": "Read",
+             "arguments": {"file_path": url}},
+            {"type": "function_call_output", "call_id": ident, "output": passage},
+        )))
+        claims = self.base / "claims.json"
+        claims.write_text(json.dumps([{"source": url, "passage": passage, "call_id": ident}
+                                      for ident in calls]))
+        def capture():
+            result = self.run_review("capture-tools", "--transcript", str(transcript),
+                                     "--claims-file", str(claims))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        # Retrying a batch must restore exactly one receipt per call whether
+        # the receipt or the derived index was lost between writes.
+        for loss in ("none", "receipt", "index", "both"):
+            with self.subTest(loss=loss):
+                root = Path(json.loads(self.run_review("begin-run").stdout)["root"])
+                capture()
+                if loss in ("receipt", "both"):
+                    for path in (root / "captures").glob("evidence-*.json"):
+                        if json.loads(path.read_text())["tool_record"]["call_id"] == calls[0]:
+                            path.unlink()
+                if loss in ("index", "both"):
+                    (root / "tool-source-index.json").unlink()
+                capture()
+                receipts = [json.loads(p.read_text()) for p in (root / "captures").glob("evidence-*.json")]
+                self.assertCountEqual([(r["tool_record"]["call_id"], r["source"], r["passage"])
+                                       for r in receipts], [(ident, url, passage) for ident in calls])
+
     def test_capture_tools_keeps_each_source_claiming_one_passage(self):
         urls = ["https://example.invalid/a", "https://example.invalid/b"]
         transcript = self.base / "batched.jsonl"

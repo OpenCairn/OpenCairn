@@ -1202,6 +1202,7 @@ def capture_record(
     provenance: str | None,
     returncode: int | None = None,
     passage: str | None = None,
+    tool_record: dict | None = None,
 ) -> Path:
     if not text.strip():
         die(f"refusing empty {kind} receipt")
@@ -1215,6 +1216,8 @@ def capture_record(
         "provenance": provenance,
         "text": text,
     }
+    if tool_record is not None:
+        record["tool_record"] = tool_record
     if passage is not None:
         record["passage"] = passage
     if returncode is not None:
@@ -1539,24 +1542,28 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 or item.get("requested_sources") != [claim["source"]]):
             die(f"primary passage has ambiguous or discovery-only source association: {claim['source']}")
         resolved.append((claim, item, provenance))
-    supported = {(receipt.get("source"), receipt.get("provenance"), receipt.get("passage"))
-                 for receipt in load_captures(root) if receipt.get("kind") == "evidence"}
+    # The index can lag a committed receipt or outlive a lost one. Rebuild
+    # support from validated receipts bound to this exact return.
+    supported = {
+        (receipt["tool_record"].get("call_id"), receipt["tool_record"].get("raw_sha256"),
+         receipt.get("source"), receipt.get("provenance"), receipt["passage"])
+        for receipt in load_captures(root)
+        if receipt.get("kind") == "evidence" and "tool_record" in receipt
+    }
     for claim, item, provenance in resolved:
         key = [claim["source"], provenance, claim["passage"]]
-        if key in item.setdefault("claimed", []) and tuple(key) in supported:
+        if key not in item.setdefault("claimed", []):
+            item["claimed"].append(key)
+        if claim["passage"] not in item["support"]:
+            item["support"].append(claim["passage"])
+        identity = (item["call_id"], item["raw_sha256"], *key)
+        if identity in supported:
             continue
-        receipt_path = capture_record(root, kind="evidence",
+        capture_record(root, kind="evidence", tool_record=item,
             label=f"passage from {item['source_tool']} call {item['parent_call_id']}, transcript line {item['line']}",
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
             source=claim["source"], provenance=provenance, passage=claim["passage"])
-        if key not in item["claimed"]:
-            item["claimed"].append(key)
-        supported.add(tuple(key))
-        if claim["passage"] not in item["support"]:
-            item["support"].append(claim["passage"])
-        receipt = load_json(receipt_path, {})
-        receipt["tool_record"] = item
-        atomic_json(receipt_path, receipt)
+        supported.add(identity)
     atomic_json(index_path, index)
     print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
