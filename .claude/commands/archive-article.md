@@ -44,15 +44,17 @@ Journalism and secondary write-ups report on primary research or source material
 4. **Extract citation metadata**, source priority: PubMed / publisher `<meta>` tags (e.g. `citation_author`, `citation_title`, `citation_online_date`) > publisher page > scraped body (verify against another source).
 5. **Prefer the primary as the synthesis basis, not just the citation.** If the primary's abstract or full text is cheaply reachable (PubMed abstract, open-access page), fetch it and synthesise from it, using the secondary report only as context. If only the secondary body is available, the note must say so — the "Reported by" line in the Source section (Phase 5) plus a gap note in Phase 7's report. Don't dress a secondary-report summary in primary-paper framing.
 
-### Phase 3: Classify and Propose a Location (ask before placing)
+### Phase 3: Classify and confirm the destination
 
-Honour a destination already specified by the user: skip step 2's proposal and do not ask about the location again. Otherwise don't assume a destination — infer the article's domain, propose a home that fits the vault's existing structure, and let the user confirm. **Do not write the note until the destination is specified or confirmed.**
+Use the user's latest explicit destination that covers this article, including a decision made this session for the whole story or series. Approval for one article ends there. A matching author or venue can guide a proposal but never grants consent.
+
+Do not ask again about a settled destination. Check that the folder exists. If the folder is missing, ask before creating it unless the user requested creation. Skip step 2 if the destination is settled. **Do not write the note until the destination is specified or confirmed.**
 
 1. **Infer the domain and the actionable insight** — what is this about, and what would the user *do differently* or *refer back to* as a result? Classify by that insight, not just the topic.
 2. **Propose a destination by inspecting the vault.** Search `04 Areas/` by the article's topic / author / domain keywords — use the **Grep tool** scoped to `{VAULT}/04 Areas`; **never an unbounded `rg --no-ignore` or unfiltered `grep -r` over the vault** (the tree-walk cost rule in Phases 4 and 6 applies here too). Then read 1–3 candidate notes to find the cluster it belongs with (same topic, authors, or thread). If a fitting cluster exists, propose it. *Don't assume a generically-named subfolder (`Research/`, `Articles/`) is that cluster — a folder's name often describes something other than its contents, so verify by inspection.*
    - *Recurring destination:* if the vault already has an established home for this kind of article (a clinical-knowledge folder, a research-notes cluster), prefer it — but verify its **live** structure by inspection rather than assuming a subfolder taxonomy exists; don't invent one. (You can still classify by the actionable insight — what the reader *does differently* — in the note's framing, wherever the file lands.)
-   - *No established home:* route to the relevant area of the vault (e.g. a genetics paper to its research cluster, a technical piece to a computing area). Create a sensibly-named subfolder only if none fits.
-3. **Ask the user where to store it.** Present your recommended path plus any cluster alternative you found, and ask them to confirm or name a different location; in the same question, confirm a description-only article's identity and, for a series, one note vs one per part. Wait for the answer before writing. If the destination is already specified, ask only the identity and series questions, when they apply.
+   - *No established home:* route to the relevant area of the vault (e.g. a genetics paper to its research cluster, a technical piece to a computing area). Propose a new subfolder only if none fits.
+3. **Ask only about unresolved choices.** If the destination is open, offer your recommended path alongside any fitting cluster alternative and ask the user to confirm or name a different location. Even with a settled destination, confirm a description-only article's identity and the series format (one note vs one per part) when applicable and still undecided. Combine pending questions and wait for the answer before writing.
 4. **Generate a filename** from the key takeaway, not the raw paper title — but match the destination's existing convention (a takeaway-style name like "Treatment X and Procedure Y Safety.md" for a practice-notes folder; `Author et al — Topic (Venue Year)` if joining a research cluster that uses it). Before writing, inspect **2–3** existing notes in the destination folder and follow the **modal** filename + frontmatter convention (only invent a layout if the folder is empty).
 
 ### Phase 4: Check for Duplicates
@@ -141,7 +143,7 @@ Don't over-link — once per term per note, on first meaningful use, not in the 
 
 ## Vault Path
 
-No fixed destination — it's proposed per article and confirmed with the user (Phase 3). Articles route to the relevant area under `{VAULT}/04 Areas/` (or wherever the fitting cluster already lives), matching the vault's existing structure by inspection.
+Follow Phase 3 for destination selection and confirmation.
 
 ## Guidelines
 

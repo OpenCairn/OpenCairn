@@ -41,11 +41,15 @@ When the primary abstract or full text is reachable, read it and use it to verif
 
 ## Phase 3: Choose a destination
 
-Honour a destination already specified by the user. Otherwise inspect relevant area folders and propose a fitting location, then obtain the user's choice before writing. In the same question, confirm a description-only article's identity and, for a series, one note vs one per part (ask these alone if the destination is already given). A folder name alone does not establish its contents.
+Use the user's latest explicit destination that covers this article, including a decision made this session for the whole story or series. Approval for one article ends there. A matching author or venue can guide a proposal but never grants consent.
 
-Classify by the article's useful insight as well as its topic. Search the relevant `04 Areas/` surface for topic, author and domain terms; read promising notes to identify an existing cluster. Prefer an established home over inventing a taxonomy. If a new subfolder is needed, include it in the destination proposal.
+Do not ask again about a settled destination. Check that the folder exists. If the folder is missing, ask before creating it unless the user requested creation. Do not write the note until the destination is specified or confirmed.
 
-Inspect 2–3 sibling notes where available, following their usual filename, frontmatter and section conventions. Use a takeaway filename for a practice-notes collection or an author/topic/venue filename where that is the existing convention. Do not ask again about an already-specified path or equivalent low-stakes naming choices.
+Classify by the article's useful insight as well as its topic. If the destination is open, search the relevant `04 Areas/` surface for topic, author and domain terms and read promising notes to identify an existing cluster. A folder name alone does not establish its contents. Prefer an established home over inventing a taxonomy. If a new subfolder is needed, include it in the destination proposal.
+
+**Ask only about unresolved choices.** If the destination is open, offer your recommended path alongside any fitting cluster alternative and ask the user to confirm or name a different location. Even with a settled destination, confirm a description-only article's identity and the series format (one note vs one per part) when applicable and still undecided. Combine pending questions and wait for the answer before writing.
+
+Inspect 2–3 sibling notes where available, following their usual filename, frontmatter and section conventions. Use a takeaway filename for a practice-notes collection or an author/topic/venue filename where that is the existing convention. Do not ask again about low-stakes naming choices.
 
 ## Phase 4: Check for duplicates
 

@@ -28,8 +28,8 @@
     "archive-article": {
       "source": ".claude/commands/archive-article.md",
       "render": "codex/skills/archive-article/SKILL.md",
-      "source_sha256": "66e040c87e271794005a5f9bdc63addeae59630394e111423259a5aff9fe6f5a",
-      "render_sha256": "69fb346387c6c125b13bbfc024adafa1c5ef72e9807596018c0cee2f8ba589c2"
+      "source_sha256": "714e4e4f9940fbcf246db1187b69b5cd65654672cae8f2b8d50fb691291e4ec4",
+      "render_sha256": "fedf3a3237d038aaf9deb0c5bb69f3a5d7e25ac29775b432d751f08fde996628"
     },
     "archive-transcript": {
       "source": ".claude/commands/archive-transcript.md",
