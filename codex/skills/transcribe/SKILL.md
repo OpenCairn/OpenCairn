@@ -127,7 +127,7 @@ The helper records the actual backend, durations and logs, and fails if a GPU bi
 Run via a tracked Codex exec session, polling until completion. **Redirect stderr to a temp file** (not /dev/null). On success, discard it. On failure, read it for diagnostics.
 
 Set these variables before substituting into the script:
-- `TRANSCRIBE_ENGINE` — export the effective engine when overriding the English GGUF default; for multilingual WhisperX also export `TRANSCRIBE_WHISPER_MODEL=large-v3`
+- `TRANSCRIBE_ENGINE` — export `whisperx` whenever WhisperX runs (no Handy, non-English, a retry or an explicit choice); unset means `handy-gguf`. For multilingual WhisperX also export `TRANSCRIBE_WHISPER_MODEL=large-v3`
 - `TRANSCRIBE_OUTPUT` — export a fresh JSON path in a unique scratch directory outside the vault in the same exec call; existing files are rejected
 - `TRANSCRIBE_INPUT` — export the audio file path in the same exec call; for Handy, use the converted WAV passed to the helper
 - `DIARIZE` — `True` or `False`

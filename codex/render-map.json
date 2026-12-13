@@ -238,8 +238,8 @@
     "transcribe": {
       "source": ".claude/commands/transcribe.md",
       "render": "codex/skills/transcribe/SKILL.md",
-      "source_sha256": "85daff14532a7b6eed1af89ec71f4eff920a00ac9284db5c3e7f4792b0b45ea2",
-      "render_sha256": "e0adcd156909c2e6e4cf2a6dfde1332ae085af4a88d11bfc2a59055b29b76ae6"
+      "source_sha256": "e9b36b81965509247bbe9229412c6eef7c00a2f0424016aebd0787a53793adc6",
+      "render_sha256": "cc788f93a830ee9e70487a338e30e750d401109dc5f690bb2e0cf9773f39febf"
     },
     "transcribecloud": {
       "source": ".claude/commands/transcribecloud.md",
