@@ -160,8 +160,8 @@
     "provenance": {
       "source": ".claude/commands/provenance.md",
       "render": "codex/skills/provenance/SKILL.md",
-      "source_sha256": "2fa88bb96fff8697e0621e5b967ef41f423a09b59cc78fd28fab20ac47e45256",
-      "render_sha256": "c17c0501f0ed6e47cb4275d9a79822b47ab2973b1b06e8ca54d10c979dd038a8"
+      "source_sha256": "628165804405de699baade731b60298e3bce17dc9d25595b8853f92cec034e02",
+      "render_sha256": "16211b6178879273758b481fd09e7c947c75c61394e34e38dd3c9fdc92bc9792"
     },
     "quarterly-hygiene": {
       "source": ".claude/commands/quarterly-hygiene.md",
@@ -262,8 +262,8 @@
     "weekly-hygiene": {
       "source": ".claude/commands/weekly-hygiene.md",
       "render": "codex/skills/weekly-hygiene/SKILL.md",
-      "source_sha256": "7475c45c98265c8a13f6d67913e4c7fe3b95d3e9d15a681d14c7d1ab50236690",
-      "render_sha256": "d018f671ac3426cbd3c7110d8c8d2a7373b1c5d5d47b56744d66d4f4429da2c9"
+      "source_sha256": "a8875a9ef7e2f45d26ced7db0f63421490ff96cb12ccd4e363223b838d75be05",
+      "render_sha256": "5082bf66c55b09181e63c2aad27a8657d50d6ee47399e7817e04c9057fa40a5a"
     },
     "weekly-review": {
       "source": ".claude/commands/weekly-review.md",

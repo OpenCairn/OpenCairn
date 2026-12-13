@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read-only, approximate basename link scan for weekly hygiene's fallback.
 
-One walk/read pass; no persistent index. JSON is emitted only after the entire
-scan and grep-BRE exclusion filter succeed. This is not Obsidian resolution.
+One walk/read pass, no persistent index. Exit 0 for a complete scan, 2 for
+provisional findings after skipping NUL-bearing Markdown under dot-directories,
+or 1 for unavailable findings. This is not Obsidian resolution.
 """
 import argparse
 import json
@@ -57,6 +58,7 @@ def scan(root):
     if not root.is_dir():
         raise OSError(f"vault directory unavailable: {root}")
     notes, incoming, live_targets, candidates = set(), set(), set(), []
+    skipped = []
     count = 0
 
     def fail(error):
@@ -73,6 +75,9 @@ def scan(root):
                 raise OSError(f"newline in note path cannot be filtered: {relative!s}")
             content = path.read_bytes()  # Read failures invalidate the whole scan.
             if b"\0" in content:
+                if any(part.startswith(".") for part in relative.parts[:-1]):
+                    skipped.append(relative.as_posix())
+                    continue
                 raise OSError(f"binary Markdown cannot be scanned completely: {relative}")
             count += 1
             notes.add(name[:-3])
@@ -87,7 +92,9 @@ def scan(root):
     orphans = {path for path, name in candidates if name not in incoming}
     allowed, active = exclude(unresolved | orphans, root)
     order = os.fsencode
-    return dict(status="ok", mode="basename-approximation", notes_scanned=count,
+    return dict(status="incomplete" if skipped else "ok",
+                skipped_paths=sorted(skipped, key=order),
+                mode="basename-approximation", notes_scanned=count,
                 excludes_active=active,
                 unresolved_targets=sorted(unresolved & allowed, key=order),
                 orphan_paths=sorted(orphans & allowed, key=order),
@@ -106,7 +113,7 @@ def main():
                               unresolved_targets=None, orphan_paths=None)))
         return 1
     print(json.dumps(result, ensure_ascii=True))
-    return 0
+    return 0 if result["status"] == "ok" else 2
 
 
 if __name__ == "__main__":

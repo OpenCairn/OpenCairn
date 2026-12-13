@@ -172,7 +172,7 @@ Missed-day provenance processing is owned by `$goodnight` C1.h. Read that sectio
 ### `$weekly-hygiene` (provenance section)
 
 Catches stragglers and verifies:
-1. Process any remaining flags in `pending/` (missed goodnights) — hash everything listed, using the flag's date for context
+1. Follow Step 13a for flags dated before the local review date. Report same-day flags for `$goodnight` and held flags with reasons. Leave both groups pending.
 2. Verify all existing provenance log entries (re-hash, compare, check OTS proofs)
 3. Report findings in the hygiene report
 

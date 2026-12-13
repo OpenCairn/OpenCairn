@@ -30,6 +30,8 @@ You are running a vault hygiene pass. This is purely mechanical/structural maint
 
    If error, abort. Read `_shared-rules.md` from this skill's own commands directory (`~/.claude/commands/` or `{VAULT}/.claude/commands/`, whichever exists) and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
+   Run `date +%F` and retain the local review date for Step 13a.
+
 1. **Project-Doc Health**
 
    Project docs in `03 Projects/` are the task SSOT: root = active, `Cold/` = paused, `Backlog/` = someday — the folder is the status. Each root doc carries `bucket:` frontmatter. `## Current Objective` and `## Next Actions` are optional conventions, not required schema.
@@ -356,7 +358,13 @@ PY_HUB_AGE
    ```bash
    python3 "{VAULT}/.claude/scripts/hygiene-links.py" "{VAULT}"
    ```
-   Use its JSON `unresolved_targets` and vault-relative `orphan_paths`; exclusions are already applied with the same grep patterns, so do not pipe JSON through `filter`. Only exit 0 with `status: "ok"` establishes complete findings (including an empty vault). A nonzero exit, `unavailable`, missing helper or malformed output means unavailable/incomplete, never zero; retain the diagnostic. This approximation compares basenames, strips aliases/anchors/path prefixes/trailing whitespace, and extracts multiple links per line. Notes resolve across the whole vault; unresolved source links exclude `06 Archive/`, incoming links include Archive, and `.stversions` is excluded. Duplicate basenames share matching semantics; do not infer exact paths or source counts. Findings inform judgement and reporting, never automatic note edits.
+   Read stdout even on nonzero exit. The helper already filters `unresolved_targets` and vault-relative `orphan_paths` with the same grep patterns. Do not pipe JSON through `filter`.
+
+   - Exit 0 with `status: "ok"` and empty `skipped_paths` gives complete findings, including for an empty vault.
+   - Exit 2 with `status: "incomplete"` and nonempty `skipped_paths` means the helper skipped NUL-bearing Markdown under dot-directories. List every skipped path and label both lists **provisional**. A skipped note may contain the only incoming link to an apparent orphan or be the target of an apparently unresolved link. It may also contain unreported broken links. Never infer totals, zero or “none” from a partial scan.
+   - For `unavailable`, a missing helper, malformed output or any other exit/status combination, retain the diagnostic and mark both checks unavailable.
+
+   The approximation compares basenames, strips aliases/anchors/path prefixes/trailing whitespace, and extracts multiple links per line. Readable hidden notes participate. Incoming links include `06 Archive/`, unresolved sources exclude it, and the scan excludes `.stversions`. Duplicate basenames share matching semantics. Do not infer exact paths or source counts. Use findings for review only. Never auto-edit notes.
 
    **Orphaned files** (no incoming links):
    ```bash
@@ -549,11 +557,15 @@ PY_LOCK_METADATA
 
    This step absorbs the former `/verify-provenance` skill. Two jobs: catch missed flags, then verify existing entries.
 
-   **13a. Process stale provenance flags:**
+   **13a. Process missed provenance flags**
+
+   Substitute the literal review date from Step 0, even if the run crosses midnight.
    ```bash
-   ls "{VAULT}/07 System/.Provenance/pending/"*.md 2>/dev/null
+   python3 "{VAULT}/.claude/scripts/provenance-pending.py" --vault "{VAULT}" --review-date "<local review date YYYY-MM-DD>"
    ```
-   If any flag files exist (these are sessions where `/provenance` was invoked but `/goodnight` didn't process them — missed goodnight, crashed session, etc.):
+   Report `same_day` paths for `/goodnight` and `held` paths with their reasons. Leave both groups untouched. A missing pending directory needs no processing. If selection fails, report the error and skip flag processing. Never fall back to a glob or mtime.
+
+   Process only `earlier` paths, one per flag. Each filename date must agree with its frontmatter date and precede the review date.
    - Read each flag's date, tag and work product list; the date controls the transcript/session-log targets, not the recovery run's date.
    - Follow `/provenance` Step 5's `provenance-write.py attest` mechanism for all required targets. Any required target already attested under this tag with changed bytes — work product, transcript or session log, including one re-exported earlier in this run — takes `--supersedes` with the prior hash the writer names; announce the change. Retain byte-exact snapshots for work products, exported transcripts and session logs; no direct log append or old-row rewrite.
    - If a transcript is missing, try the documented export route with a window covering the flag's date, then verify the actual target landed. Missing exports/logs/work products are partial processing, never grounds to clear a flag. For an older session log, also check `Session Logs/YYYY/YYYY-MM-DD.md`.
@@ -755,8 +767,9 @@ PY_LOCK_METADATA
    - [Per-date breakdown]
 
    ## Vault Consistency
-   - Unresolved (broken) links: N total — [list top 10 or "none"]
-   - Orphaned files (03 Projects/ & 04 Areas/): [list, "none", or "unavailable (CLI returned no rows)" per the empty-output guard]
+   - [If fallback incomplete, list skipped paths and mark each result provisional, even when empty. If unavailable, give the diagnostic.]
+   - Unresolved (broken) links: [N total and top 10 or "none" if complete, provisional targets, or "unavailable"]
+   - Orphaned files (03 Projects/ & 04 Areas/): [list or "none" if complete, provisional paths, or "unavailable" per Step 11]
    - Dead-end files (03 Projects/ & 04 Areas/): [list top 10, "none", or "unavailable" per the empty-output guard]
    - Terminology flags: [list or "none"] (if _terminology-checks.md exists)
    - Shared-patterns pointers: [stale list or "all resolve"] (if _shared-patterns.md exists)
@@ -781,7 +794,9 @@ PY_LOCK_METADATA
    - Excludes active: [yes — N patterns from hygiene-excludes / no — file absent or carries no patterns]
 
    ## Provenance
-   - Stale flags processed: N [OR "none"]
+   - Earlier flags processed: N [OR "none", "pending directory missing" or selection error]
+   - Same-day flags left for /goodnight: [paths or "none"]
+   - Flags held: [paths and reasons or "none"]
    - Entries verified: N
    - Content states: [counts.content from provenance-verify.py: MATCH / VERIFIED_SNAPSHOT / VERIFIED_GIT / MISMATCH / MISSING / INVALID / ERROR]
    - Locator-stale rows: N [preserve snapshot/git recovery separately from live mismatches]

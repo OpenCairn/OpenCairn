@@ -80,6 +80,9 @@ class HygieneLinksTests(unittest.TestCase):
     def test_empty_vault_is_distinct_from_missing(self):
         result, data = self.run_scan()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(data['status'], 'ok')
+        self.assertEqual(data['notes_scanned'], 0)
+        self.assertEqual(data['skipped_paths'], [])
         self.assertEqual(data['unresolved_targets'], [])
         self.assertEqual(data['orphan_paths'], [])
         result, data = self.run_scan(self.root / 'missing')
@@ -123,6 +126,70 @@ class HygieneLinksTests(unittest.TestCase):
                           subprocess.CompletedProcess([], 2, b'', b'fixture grep failed')):
             with self.assertRaisesRegex(OSError, 'fixture grep failed'):
                 scanner.scan(self.root)
+
+    def test_hidden_binary_skip_and_repair_change_both_findings(self):
+        folder = '06 Archive/OpenCairn/.Session Transcripts/'
+        transcript = folder + 'Transcript.md'
+        self.write('03 Projects/Workshop.md', '[[Missing]] [[Readable]] [[Transcript]]')
+        self.write('04 Areas/Garden.md', 'Draft')
+        self.write('04 Areas/Notebook.md', 'Draft')
+        self.write('06 Archive/History.md', '[[Workshop]] [[Archive only]]')
+        self.write(folder + 'Readable.md', '[[Notebook]]')
+        self.write(transcript, '[[Garden]]\0\n')
+        result, data = self.run_scan()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(data['status'], 'incomplete')
+        self.assertEqual(data['skipped_paths'], [transcript])
+        self.assertEqual(data['notes_scanned'], 5)
+        self.assertEqual(data['unresolved_targets'], ['Missing', 'Transcript'])
+        self.assertEqual(data['orphan_paths'], ['04 Areas/Garden.md'])
+
+        self.write(transcript, '[[Garden]]\n')
+        result, data = self.run_scan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(data['status'], 'ok')
+        self.assertEqual(data['skipped_paths'], [])
+        self.assertEqual(data['notes_scanned'], 6)
+        self.assertEqual(data['unresolved_targets'], ['Missing'])
+        self.assertEqual(data['orphan_paths'], [])
+
+    def test_multiple_skips_survive_exclusions_even_when_findings_are_empty(self):
+        paths = ['.logs/nested/A.md', '04 Areas/.logs/B.md']
+        for path in reversed(paths):
+            self.write(path, '[[Spurious]]\0')
+        self.write('03 Projects/Workshop.md', '[[Missing]]')
+        self.write('.claude/hygiene-excludes', 'logs\nWorkshop\nMissing\n')
+        result, data = self.run_scan()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(data['status'], 'incomplete')
+        self.assertEqual(data['skipped_paths'], paths)
+        self.assertEqual(data['notes_scanned'], 1)
+        self.assertTrue(data['excludes_active'])
+        self.assertEqual(data['unresolved_targets'], [])
+        self.assertEqual(data['orphan_paths'], [])
+
+    def test_hard_errors_override_hidden_skips(self):
+        self.write('.logs/Transcript.md', '\0')
+        self.write('03 Projects/Workshop.md', '[[Missing]]')
+        for path, body, diagnostic in [
+            ('04 Areas/Binary.md', '\0', '04 Areas/Binary.md'),
+            ('04 Areas/.Binary.md', '\0', '04 Areas/.Binary.md'),
+            ('.logs/Unreadable.md', None, 'Unreadable.md'),
+            ('.claude/hygiene-excludes', '[\n', 'filter failed'),
+        ]:
+            with self.subTest(path=path):
+                file = self.root / path
+                if body is None:
+                    file.symlink_to('absent')
+                else:
+                    self.write(path, body)
+                result, data = self.run_scan()
+                file.unlink()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(data['status'], 'unavailable')
+                self.assertIsNone(data['unresolved_targets'])
+                self.assertIsNone(data['orphan_paths'])
 
     def test_binary_markdown_fails_instead_of_partial_results(self):
         self.write('04 Areas/Binary.md', '[[Missing]]\0')
