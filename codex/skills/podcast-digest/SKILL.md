@@ -17,7 +17,7 @@ When the user pastes an episode URL (a show's episode page, a YouTube video, a P
 
 This section powers **Tiers 2 and 3** of the Phase 1 ladder — reached only when **Tier 1 (an existing transcript or auto-captions) yielded nothing usable**. The engine fork below decides local (Tier 2) vs cloud (Tier 3).
 
-The transcribe source is prose, not a callable subroutine, so this skill does **not** delegate to it at runtime. Instead it owns the local transcription block. Treat `${OPENCAIRN_REPO:-$HOME/repos/OpenCairn}/.claude/commands/transcribe.md` Phase 2 as the canonical template-repository reference when that checkout exists; otherwise use the bundled block below as authoritative for the installed skill. A future refactor may extract a shared script; until then this is intentional duplication.
+The local core reads the transcribe recipe as a reference without invoking the skill. For Tier 2 only, read `../transcribe/SKILL.md` relative to this file for the engine rules and Phases 2–3. If unavailable, use `${OPENCAIRN_REPO:-$HOME/repos/OpenCairn}/.claude/commands/transcribe.md` from the matching checkout. If neither is available, stop and report the missing reference.
 
 ### Engine fork — local WhisperX vs `$transcribecloud` — decide BEFORE downloading
 
@@ -35,28 +35,62 @@ This box is CPU-bound unless it has an Nvidia GPU; on CPU a ~1 hr episode takes 
 - **Use a dedicated output dir** so the result file is unambiguous (`--output "$TMP"` alone is not — `$transcribecloud` names outputs after the source, and `$TMP` may hold prior runs): `CLOUD_OUT="$TMP/podcast_digest_${SAFE_ID}_cloud"`. Invoke with `--output "$CLOUD_OUT"` and `--no-published`, plus `--diarize` / `--speakers N` per the diarisation intent — but only if the local HF token file is present. Pass `--language <code>` if a non-English language is known, or `--language auto` when the language is unknown (its default is `en`). Let its upfront cost/GPU confirmation run, then decline its optional speaker-rename/synthesis/index tails: this digest owns attribution and synthesis.
 - It transcribes on the pod, so **skip local Steps 1, 2 and 4** (except the non-YouTube download above) — the local toolchain gate doesn't apply, and Step 3 runs in its cloud-branch form (token *file* check, no local venv). `$CLOUD_OUT` holds the final transcript only after its Phase 8 markdown save (retrieval lands raw JSON in `/tmp` first) — once Phase 8 has saved, **Read the single transcript `.md` inside `$CLOUD_OUT`** into context and continue at Phase 2 (synthesis). Cleanup removes `$CLOUD_OUT` *and* any `$TMP/podcast_digest_$SAFE_ID.*` (Step 6).
 
-**Define once — used by *all three tiers*** (the Tier-1 caption file, the Tier-2 audio + JSON, the Tier-3 cloud download, and every cleanup). Shell variables don't survive between Bash calls, so **recompute these lines at the top of every Bash call that touches these paths** — they are a deterministic function of the primary URL, so each call reconstructs the identical paths with nothing carried. Derive them from Phase 0 onward, before attempting Tier 1 — they are *not* local-core-only:
+**Define once — used by *all three tiers***. Recompute these lines from Phase 0 onward in each shell call using the identical primary URL. Tier 2 also carries the literal paths printed during this run across calls.
 ```bash
 TMP="${TMPDIR:-/tmp}"   # TMPDIR is often unset on Linux; /tmp is the reliable fallback
 SAFE_ID="$(printf '%s' "<PRIMARY_URL>" | tr '[:upper:]' '[:lower:]' | sed -E 's#^https?://##; s#[^a-z0-9]+#-#g; s#(^-|-$)##g' | cut -c1-30)-$(printf '%s' "<PRIMARY_URL>" | cksum | cut -d' ' -f1)"
 CLOUD_OUT="$TMP/podcast_digest_${SAFE_ID}_cloud"   # Tier-3 output dir; recomputed so a later cleanup call still sees it
 ```
-This is `_shared-rules-content.md` §15's slug recipe — use it verbatim (same URL string, no trailing-slash or case variation) so the audio file, JSON file, cloud dir, read-back, and cleanup all resolve the same paths.
+Use `_shared-rules-content.md` §15’s slug recipe verbatim. The slug identifies the episode. For Tier 2 carry the literal run directory from Step 2.
 
 **Steps:**
 1. **Prereq gate (before downloading anything) — local branch only.** On the cloud branch the transcription runs on the pod, so use the installed `$transcribecloud` prerequisites instead. For a local run, verify the transcription toolchain: `~/venvs/whisperx/bin/python3 -c "import whisperx" && command -v ffmpeg && command -v ffprobe`; plus `command -v yt-dlp` (YouTube) and `command -v curl` or `wget` (remote audio). If any is missing, stop with the specific install hint — but first offer any Tier-1 option still untried. Never download audio you can't process.
-2. **Get the media to a local path.** YouTube → let `yt-dlp` fetch audio using `-f "bestaudio[abr<=64]/worstaudio" -x --audio-format wav -o "$TMP/podcast_digest_$SAFE_ID.wav"` and fetch auto-captions for the proper-noun cross-reference. Non-YouTube → download the resolved enclosure/direct audio to `$TMP/podcast_digest_$SAFE_ID.<ext>`, then validate and measure it with `ffprobe`.
-3. **Decide diarisation BEFORE running.** Default to diarisation for interviews. Probe the HF token yourself — **local branch:** `~/venvs/whisperx/bin/python3 -c "from huggingface_hub import HfApi; HfApi().whoami()" 2>/dev/null && echo ok || echo no_token`; **cloud branch:** `[ -s ~/.cache/huggingface/token ] && echo ok || echo no_token`. If `ok`, use two speakers by default (one for a known monologue). If `no_token`, proceed non-diarised unless the user explicitly required speaker labels; then surface the limitation and ask which route they want.
-4. **Run the WhisperX block as a tracked Codex exec session.** Use the canonical Phase 2 Python block with the five variables set (`INPUT_FILE_PATH="$TMP/podcast_digest_$SAFE_ID.<ext>"`, `DIARIZE`, `NUM_SPEAKERS`, `MIN_SPEAKERS=None`, `MAX_SPEAKERS=None`). Do not use shell `&`. If the command yields a live session, collect it with the session's polling/input mechanism until completion so the exit status remains observable. **The block writes the segments JSON to a file of its own choosing and prints only that path** — do not redirect stdout expecting JSON:
+2. **Get the media to a local path.** For Tier 2 only, verify `TMP` is an existing absolute scratch directory outside the vault other than `/`. Allocate once per attempt, including retries:
    ```bash
-   ERR="$TMP/podcast_digest_$SAFE_ID.err"
-   ~/venvs/whisperx/bin/python3 2>"$ERR" <<'PYEOF'
-   # … canonical Phase 2 Python block, writing JSON to its own path and ending in print(out_path) …
-   PYEOF
+   RUN=$(mktemp -d "$TMP/podcast_digest_${SAFE_ID}_local.XXXXXXXXXX") || exit 1
+   printf '%s\n' "$RUN"
    ```
-   With `INPUT_FILE_PATH` as above, that derived path is `/tmp/transcribe_segments_podcast_digest_$SAFE_ID.json` (the block hardcodes `/tmp`, not `$TMP`) — outside the `$TMP/podcast_digest_$SAFE_ID.*` sweep, so Step 6 removes it explicitly. On completion, check the exec session's exit code; on failure inspect `$ERR`; on success read the JSON at the printed path.
-5. **Format in-context** using the canonical Phase 3 formatting rules: parse, format with duration-dependent timestamps and any speaker labels, then clean up. Do not display or run rename/save/discuss tails. The digest needs the transcript in context, not as a separate user-facing artefact; copy that step's body (`$STAGE/clean.md` when cleanup succeeded, otherwise `$STAGE/body.md`) to `$TMP/podcast_digest_$SAFE_ID.transcript.txt` for the crux-stamp search. The transcribe staging directory `$STAGE` (created with `mktemp -d` in that Phase 3 step 2; carry its literal path) holds further copies outside the `$TMP/podcast_digest_$SAFE_ID.*` sweep, so Step 6 removes it explicitly.
-6. **Cleanup** (after Phase 5's timestamp check): validate the targets before deleting anything: `SAFE_ID` must be non-empty and contain only letters, digits, `.`, `_`, or `-`; `TMP` must be an existing absolute scratch directory other than `/`; and, if set, `CLOUD_OUT` must equal `$TMP/podcast_digest_${SAFE_ID}_cloud` and must not equal `$TMP`. Then remove only scratch entries with the exact `podcast_digest_${SAFE_ID}` prefix, the exact `/tmp/transcribe_segments_podcast_digest_${SAFE_ID}.json` file, the transcribe staging directory from Step 5 (its literal `mktemp -d` path, only when absolute and other than `/` and `$TMP`), and the validated cloud directory. If any assertion fails, leave the scratch files in place and report them instead of broadening the target.
+   Carry this exact `RUN` into each later local call as a shell-quoted literal. Never reconstruct it from the URL or search for the latest run. YouTube → use `yt-dlp -f "bestaudio[abr<=64]/worstaudio" -x --audio-format wav -o "$RUN/audio.wav"` and fetch auto-captions inside `RUN` for the proper-noun check. Non-YouTube → download the resolved enclosure/direct audio with curl/wget to `$RUN/audio.<ext>`, then validate and measure duration with `ffprobe`. Keep the actual alphanumeric extension as `EXT`. For a Tier 3 download use the cloud fork’s path instead.
+3. **Decide diarisation BEFORE running.** Default to diarisation for interviews. Probe the HF token yourself — **local branch:** `~/venvs/whisperx/bin/python3 -c "from huggingface_hub import HfApi; HfApi().whoami()" 2>/dev/null && echo ok || echo no_token`; **cloud branch:** `[ -s ~/.cache/huggingface/token ] && echo ok || echo no_token`. If `ok`, use two speakers by default (one for a known monologue). If `no_token`, proceed non-diarised unless the user explicitly required speaker labels; then surface the limitation and ask which route they want.
+4. **Run the WhisperX block as a tracked Codex exec session.** Poll the session to completion and inspect its exit code. Never detach with shell `&`. Establish the language from reliable source information or a short probe if unknown. Set `SOURCE_LANGUAGE=en` only for confirmed English. Use multilingual `large-v3` for other, mixed or still uncertain speech. Keep Phase 2’s English-only guard.
+
+   In this same Bash call set `RUN`, `EXT` and `SOURCE_LANGUAGE` as quoted shell literals. Read the transcribe reference and insert only its Phase 2 **Python** body below. Substitute validated Python values for `DIARIZE` and `NUM_SPEAKERS` from Step 3 (`False` and `None` without diarisation), and `None` for `MIN_SPEAKERS` and `MAX_SPEAKERS`. Never insert paths in Python.
+   ```bash
+   [[ -d "$RUN" && ! -L "$RUN" && "$EXT" =~ ^[a-zA-Z0-9]+$ ]] || exit 1
+   export TRANSCRIBE_INPUT="$RUN/audio.$EXT"
+   export TRANSCRIBE_OUTPUT="$RUN/segments.json"
+   export TRANSCRIBE_ENGINE=whisperx
+   export TRANSCRIBE_WHISPER_MODEL=large-v3
+   if [[ "$SOURCE_LANGUAGE" == en ]]; then
+     export TRANSCRIBE_WHISPER_MODEL=distil-large-v3.5
+   fi
+   ERR="$RUN/engine.err"
+   LOG=$(~/venvs/whisperx/bin/python3 2>"$ERR" <<'PYEOF'
+   # Phase 2 Python body through print(out_path)
+   PYEOF
+   ) || exit $?
+   JSON_OUT=${LOG##*$'\n'}
+   [[ "$JSON_OUT" == "$TRANSCRIBE_OUTPUT" && -s "$JSON_OUT" && ! -L "$JSON_OUT" ]] || exit 1
+   printf '%s\n' "$JSON_OUT"
+   ```
+   Phase 2 creates the JSON exclusively. Never pre-create or overwrite it. Only on exit 0 read the file at the printed path. Carry that exact path as `JSON_OUT` into Step 6. Parse the file and require usable segments before formatting. On failure stop, inspect `$RUN/engine.err` and report the scratch path. Never read a fallback file or switch engines. Use a fresh run for a multilingual retry.
+5. **Format in-context** using the canonical Phase 3 formatting rules: parse, format with duration-dependent timestamps and any speaker labels, then clean up. Do not display or run rename/save/discuss tails. Create Phase 3’s staging directory with `STAGE=$(mktemp -d "$RUN/stage.XXXXXXXXXX") || exit 1`, print and carry its literal path. Copy `$STAGE/clean.md` on cleanup success, otherwise `$STAGE/body.md`, to `$RUN/transcript.txt` for the crux-stamp search.
+6. **Cleanup after Phase 5’s timestamp check.** Before deleting anything require a non-empty `SAFE_ID` containing only letters, digits, `.`, `_` or `-`, an existing absolute scratch `TMP` other than `/`, and (if set) `CLOUD_OUT` equal to `$TMP/podcast_digest_${SAFE_ID}_cloud` and distinct from `TMP`. On any failed check leave files in place and report them.
+   - **Tier 2:** restore this run’s literal `RUN`, `EXT`, `JSON_OUT` and `STAGE` in the cleanup shell. Verify ownership against the recorded paths. Include any caption files from a failed Tier 1 attempt owned by this run. Report any leftovers. Never sweep by episode for a local run.
+     ```bash
+     [[ "$TMP" == /* && "$TMP" != / && -d "$TMP" && "$SAFE_ID" =~ ^[a-zA-Z0-9._-]+$ &&
+        ( -z ${CLOUD_OUT+x} || "$CLOUD_OUT" == "$TMP/podcast_digest_${SAFE_ID}_cloud" ) &&
+        "$RUN" == "$TMP/podcast_digest_${SAFE_ID}_local."?????????? &&
+        "${RUN##*.}" =~ ^[a-zA-Z0-9]{10}$ && -d "$RUN" && ! -L "$RUN" &&
+        "$JSON_OUT" == "$RUN/segments.json" && "$EXT" =~ ^[a-zA-Z0-9]+$ &&
+        "$STAGE" == "$RUN/stage."?????????? && "${STAGE##*.}" =~ ^[a-zA-Z0-9]{10}$ &&
+        -d "$STAGE" && ! -L "$STAGE" ]] || exit 1
+     rm -f -- "$JSON_OUT" "$RUN/engine.err" "$RUN/audio.$EXT" "$RUN/transcript.txt" \
+       "$STAGE/body.md" "$STAGE/clean.md" "$STAGE/page.txt" "$STAGE/clean-report.json" || exit 1
+     # Remove any recorded caption files here by exact, quoted path.
+     rmdir -- "$STAGE" "$RUN"
+     ```
+   - **Tiers 1 and 3:** remove `"$TMP/podcast_digest_$SAFE_ID."*` and, only if the cloud path ran, the validated `CLOUD_OUT` directory.
 
 - **Caption cross-reference** is inherited only for YouTube sources (where `yt-dlp` fetched captions for the proper-noun divergence check). For non-YouTube audio, accept the WhisperX transcript as-is. (This is the *Tier-2* role for captions — fixing WhisperX proper nouns. In **Tier 1**, captions *are* the transcript, with no second source to cross-check — see the Tier-1 proper-noun caveat.)
 
@@ -130,7 +164,7 @@ From the in-context transcript, produce, in this order:
 1. **`## Cruxes` (2–4).** The non-obvious, contested, or surprising moments — disagreements, claims that update a prior, strong assertions. Each crux:
    - 1–3 sentences capturing the *substance* of the exchange (synthesis, not a quote dump);
    - **speaker attribution** — when the transcript is **diarised** (Tier 2/3 with an HF token), resolve `Speaker 1/2` to real names from the episode metadata; if you can't confidently map a label to a person, attribute by role ("the host" / "the guest"). When the transcript is **not diarised** — any Tier-1 source (captions / published transcript), or a Tier-2/3 run without a token — there are no reliable speaker labels, and **a Tier-1a transcript's own labels are not an exception** (auto-generated ones guess by voice clustering). Resolve them per `_shared-rules-content.md` §15 "Names and speakers" — scan the human-written half for lines carrying a leading timestamp, which is the segment map; the *heading* outline is usually navigational and carries no times, so a non-empty outline is not a map — then conversational cues, and omit attribution on a crux rather than guess. Say which case applies in the report, and flag mislabelling you corrected rather than presenting the transcript's labels as sound;
-   - a **jump-to timestamp** at the start of that exchange, in the transcript's own format (`[MM:SS]` under an hour, `[H:MM:SS]` above), taken from a literal `rg -n` of a distinctive phrase from that exchange in the timestamped transcript on disk (caption VTT, extracted transcript body, the `$CLOUD_OUT` transcript, or Tier 2's `$TMP/podcast_digest_$SAFE_ID.transcript.txt`): the matched line's or cue's time, never recall. (Available from WhisperX in Tier 2/3 and from caption VTT in Tier 1b; a Tier-1a published transcript has them only if it carried them — otherwise omit timestamps and note this once.)
+   - a **jump-to timestamp** at the start of that exchange, in the transcript's own format (`[MM:SS]` under an hour, `[H:MM:SS]` above), taken from a literal `rg -n` of a distinctive phrase from that exchange in the timestamped transcript on disk (caption VTT, extracted transcript body, the `$CLOUD_OUT` transcript, or Tier 2's `$RUN/transcript.txt`): the matched line's or cue's time, never recall. (Available from WhisperX in Tier 2/3 and from caption VTT in Tier 1b; a Tier-1a published transcript has them only if it carried them — otherwise omit timestamps and note this once.)
 2. **`## Claims & Facts`.** The "got-the-content" insurance layer — capture all *major* claims, frameworks, named entities, numbers, and recommendations as tight bullets, **grouped by theme/segment**. Omit banter, ads, repetition, and purely illustrative anecdotes unless they carry the argument. Synthesis over transcription — this is not a re-transcription. "Comprehensive" means every load-bearing point, not every sentence.
 3. **No verdict.** No rating, no star score, no "worth listening?" line. Purely descriptive — the user decides.
 
@@ -176,7 +210,7 @@ Write to the destination chosen in Phase 3. Stage the complete digest outside th
 
 1. **Scrape the pca.st episode page** (`_shared-rules-content.md` §26 ladder: static extract → fetch MCP → Codex web tooling) for an `og:audio` / enclosure URL. This also harvests episode metadata.
 2. **RSS fallback:** from the scraped podcast name, find the show's RSS feed (page link, or a search for "{podcast name} RSS feed"), fetch it, match the episode by title + publish date, and read its `<enclosure url="...">` (a plain HTTP MP3).
-3. Hand the resolved media URL to the *Transcription core* above (which downloads it to `$TMP/podcast_digest_$SAFE_ID.<ext>`, `ffprobe`-validates, and runs WhisperX). Don't point `yt-dlp` at the `pca.st` URL itself — only at an already-resolved CDN URL if used as a convenience downloader.
+3. Hand the resolved media URL to the *Transcription core* above (which uses the selected tier’s download path, validates with `ffprobe` and runs WhisperX). Don't point `yt-dlp` at the `pca.st` URL itself — only at an already-resolved CDN URL if used as a convenience downloader.
 
 **Graceful failure** (all paths fail / JS-gated page / ambiguous feed match / no scrape tool available): stop and ask — "I couldn't resolve the audio from that link. Please paste (a) the YouTube URL for this episode, (b) a direct audio/MP3 link, or (c) the show's RSS feed URL." — then re-enter the transcription tiers (2/3) with whatever is provided. Never produce a contentless digest.
 
@@ -185,7 +219,7 @@ Write to the destination chosen in Phase 3. Stage the complete digest outside th
 - **Very long (2–3 hr) episodes:** transcription routes to a background task (slow on CPU). Synthesise section-by-section if needed, but consolidate cruxes to **2–4 globally**, not per-section.
 - **Published transcript without timestamps:** keep the cruxes, omit `[H:MM:SS]`, and state once in the report that timestamps weren't available. Don't silently transcribe again just for timestamps unless the user asks.
 - **Single-speaker talk:** set `NUM_SPEAKERS=1` (or run non-diarised) in the Transcription core; attribute cruxes to the one speaker.
-- **Non-English episode:** WhisperX detects and aligns the language; write the digest in English and note the source language.
+- **Non-English episode:** follow Step 4’s language rules for local WhisperX. Write the digest in English and note the source language.
 - **Metadata for the filename:** prefer structured metadata (RSS `<pubDate>`, og tags, `yt-dlp --print`) over scraped body text. If the publish year is genuinely unobtainable, note the assumption rather than guessing a value.
 
 ## Guidelines

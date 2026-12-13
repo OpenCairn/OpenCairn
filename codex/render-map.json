@@ -154,8 +154,8 @@
     "podcast-digest": {
       "source": ".claude/commands/podcast-digest.md",
       "render": "codex/skills/podcast-digest/SKILL.md",
-      "source_sha256": "7a9d8f68b83e665325ecc3e19b6e223c8c28e9d17f53a99b407dbf930bd4acc4",
-      "render_sha256": "2a50e033aed69bb9dc89aaab92d0344d3aca84b31182517dd9f4452a37bb7074"
+      "source_sha256": "1a65f87a16c1feb8c07292851c4bd072f5973161db9e7b2332f8817050c06eac",
+      "render_sha256": "1c4c1c8737938f6b011fdbdc9404067f1829d18d11fd44beaefdb0dffee07c4e"
     },
     "provenance": {
       "source": ".claude/commands/provenance.md",
