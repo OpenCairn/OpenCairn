@@ -78,8 +78,9 @@ class TranscriptExtractionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def extract(self, rules: Path, page: Path, url: str) -> tuple[str, Path]:
+    def extract(self, rules: Path, page: Path, url: str, *, expect_review: bool = False) -> tuple[str, Path]:
         result = self.run_bash(recipe(rules, 'SLUG=').replace('<URL>', url), PAGE=str(page))
+        self.assertEqual('Check article body' in result.stderr, expect_review, result.stderr)
         body = Path(re.search(r'^BODY=(.*)$', result.stdout, re.M).group(1))
         return result.stdout, body
 
@@ -179,6 +180,54 @@ class TranscriptExtractionTests(unittest.TestCase):
                     labels = self.run_bash(recipe(rules, 'rg -o "${TURN:?'), **env).stdout.split('\n')
                     counts = {line.split(None, 1)[1]: int(line.split()[0]) for line in labels if line.strip()}
                     self.assertEqual(counts, {'Jane Doe (Host)': 1, 'Sam Roe (Guest)': 1})
+
+    def test_article_body_scope(self):
+        story = '<div class="body markup"><p>Actual story</p></div>'
+        siblings = '<p>Promo</p>' + story + '<p>Related stories</p>'
+        article = '<article>' + siblings + '</article>'
+        teaser = '<div class="body markup"><p>Teaser</p></div>'
+        long_story = ' '.join(['Actual story'] * 410)  # Both clean and contaminated bodies exceed 800 words.
+        cases = {
+            'siblings': (article, 'Actual story'),
+            'post article': (article.replace('<article>', '<article class="post">'), 'Actual story'),
+            'nested wrapper': ('<article><div class="post-content">' + siblings + '</div></article>', 'Actual story'),
+            'outside decoy': (teaser + article, 'Actual story'),
+            'class order': (article.replace('body markup', 'markup body'), 'Actual story'),
+            'inline link': (article.replace('Actual story', 'Actual <a href="https://example.invalid/story">story</a>.'),
+                            'Actual [story](https://example.invalid/story).'),
+            'long article': (article.replace('Actual story', long_story), long_story),
+            'generic article': (teaser + '<article><p>First paragraph</p><div class="body"><p>Actual story</p></div>'
+                                '<p>Last paragraph</p></article>', 'First paragraph\n\nActual story\n\nLast paragraph'),
+        }
+        page = self.root / 'article.html'
+        for rules in RULES:
+            for name, (html, expected) in cases.items():
+                with self.subTest(rules=rules, case=name):
+                    page.write_text(html, encoding='utf-8')
+                    _, body = self.extract(rules, page, 'https://example.invalid/article')
+                    self.assertEqual(body.read_text(encoding='utf-8'), expected + '\n')
+
+    def test_uncertain_article_body_keeps_wrapper_and_warns(self):
+        story = '<div class="body markup"><p>Actual story</p></div>'
+        empty = '<div class="body markup">  </div>'
+        cases = {
+            'teaser first': ('<div class="body markup"><p>Teaser</p></div>' + story, 'Teaser\n\nActual story'),
+            'empty': (empty + '<p>Actual story</p>', 'Actual story'),
+            'empty after cleanup': ('<div class="body markup"><button>Subscribe</button></div><p>Actual story</p>',
+                                    'Actual story'),
+            'empty after heading cleanup': ('<div class="body markup"><h2><a href="#t">00:10</a></h2></div>'
+                                            '<p>Actual story</p>', 'Actual story'),
+            'conflicting wrapper': ('<div class="post-content"><p>Actual story</p></div>'
+                                    '<div class="body markup"><p>Teaser</p></div>', 'Actual story'),
+            'empty and full': (empty + story, 'Actual story'),
+        }
+        page = self.root / 'article.html'
+        for rules in RULES:
+            for name, (content, expected) in cases.items():
+                with self.subTest(rules=rules, case=name):
+                    page.write_text('<article>' + content + '</article>', encoding='utf-8')
+                    _, body = self.extract(rules, page, 'https://example.invalid/article', expect_review=True)
+                    self.assertEqual(body.read_text(encoding='utf-8'), expected + '\n')
 
     def test_ghost_page_output_and_boundary_unchanged(self):
         page = self.root / 'ghost.html'

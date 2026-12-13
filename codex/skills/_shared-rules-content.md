@@ -76,6 +76,13 @@ for h in node.find_all(re.compile(r'^h[1-6]$')):          # strip in-heading tim
         h.decompose()                                     # heading was nothing but a timestamp link → drop the empty heading
     else:
         h.clear(); h.append(txt)
+# Substack: narrow the chosen wrapper only for a unique, non-empty article body.
+if node.name == 'article' or 'post-content' in node.get('class', []):
+    bodies = soup.select('article div.body.markup', limit=2)
+    if len(bodies) == 1 and bodies[0].get_text(strip=True) and any(p is node for p in bodies[0].parents):
+        node = bodies[0]
+    elif bodies:
+        print('Check article body before use. Empty or ambiguous match, kept original wrapper.', file=sys.stderr)
 for t in node.find_all('div'):                           # a div holding only inline text is a paragraph (often one speaker turn): keep its break
     if (t.get_text(strip=True) and not t.find_parent(['li', 'td', 'th', 'dd', 'dt'])
             and not t.find(re.compile(r'^(p|div|section|header|main|article|aside|ul|ol|dl|table|blockquote|pre|h[1-6]|hr)$'))):
