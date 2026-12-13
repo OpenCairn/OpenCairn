@@ -151,7 +151,7 @@ List each eligible member by its exact path and content digest. For a local memb
 - **Bounded semantic files:** read each in full once. Mid-session direction changes can leave stale residue outside the edited span.
 - **Large semantic artefacts:** inspect the session delta, enough surrounding structure to judge coherence, and the declared outcome-specific pages/sections/renders/tests. State exact coverage; do not claim a whole-file read.
 - **Local reference artefacts:** verify the helper's source hash and metadata, then inspect only declared passages supporting session claims. Never read a whole manual/textbook merely because it was touched. A complete extraction is an index, not evidence every page was read; `empty` or `unsupported` text status proves no text coverage, so use targeted rendering/OCR only when a declared target needs it.
-- **Across semantic coverage:** fix broken syntax/links/paths, stale interim state, prose that contradicts a table, heading or list in the same doc, redundancy, typos and locale spelling (if the optional locale-lint script is installed — test with `test -x "{VAULT}/.claude/scripts/locale-lint.sh"`, and record `locale lint: not installed` when it is absent instead of probing with `ls` — run `"{VAULT}/.claude/scripts/locale-lint.sh"` over attributed prose paths from the ledger's Write/Edit, `locked-edit` and `locked-ingress` rows — never the mtime backstop's — and fold accepted candidates in, always skipping candidates inside URLs, quoted spans, or capitalised runs; record candidate, applied and skipped counts, including zero), draft-era filename residue after a terminal status change (rename via link-healing move, never raw `mv`), and hook collateral on verbatim external text (§14). A durable new doc must be linked from a durable parent. Don't auto-revert changes you didn't make — surface them.
+- **Across semantic coverage:** fix broken syntax/links/paths, stale interim state, prose that contradicts a table, heading or list in the same doc, redundancy, typos and locale spelling (if the optional locale-lint script is installed — test with `test -x "{VAULT}/.claude/scripts/locale-lint.sh"`, and record `locale lint: not installed` when it is absent instead of probing with `ls` — run `"{VAULT}/.claude/scripts/locale-lint.sh"` over attributed prose paths from the ledger's Write/Edit, `locked-edit` and `locked-ingress` rows — never the mtime backstop's — and fold accepted candidates in, always skipping candidates inside URLs, quoted spans, or capitalised runs; record candidate, applied and skipped counts, including zero), draft-era filename residue after a terminal status change (rename via link-healing move, never raw `mv`), and hook collateral on verbatim external text (§14). A durable new doc must be linked from a durable parent or have an explicit exclusion. Before ruling out a parent, list the destination folder and ancestors for area hubs (`_index.md` and named hubs). From the vault root run `rg --no-config -nHF -- "${folder:?}/" "${hubs[@]:?}"` with vault-relative destination `folder` (no trailing slash) and Bash array `hubs` of hub files. Inspect each hit and require ownership evidence from its heading or membership rules before proposing a row. Exit 1 means no literal hit in those files only. Errors leave the check incomplete. Don't auto-revert changes you didn't make — surface them.
 - **Wikilinks resolve through the structural index, not by eye.** Probe `obsidian version` first; a CLI that is absent or not responding means this check did not run, and the output says so (§24); a disk substitute must also flag each bare link whose basename matches more than one vault file, and is reported as `links: CLI unavailable; disk substitute used`. When it runs: `obsidian unresolved` once, inspected for targets or basenames this session introduced, then `obsidian links` (argument form per `obsidian help links`, §24) on every edited file that added or changed a wikilink, confirming each new link resolves at file level. §24's empty-is-not-zero rule applies. Heading anchors are outside the index: open each target and match the heading text exactly. An eyeball pass is the fallback for anchors only, never the file-level check.
 - **Mechanical-only files:** do not full-read. Use the classification receipt result; inspect only its exact replacement and changed span if judgement is needed. Re-run `classify --mechanical` after any later edit; it fails if the receipt chain or current hash changed.
 - **All attributed files:** run `_shared-rules.md` §19's SOURCE check; its required output line is part of this gate.
@@ -167,7 +167,7 @@ Output: `✓ Quality check: B bounded semantic files full-read; T large/referenc
 
 **Coherence after status changes:** re-read the whole edited item (sentence, paragraph, every sub-bullet) and earlier session-authored sections against the final state, then compare it with its governing heading, table labels, adjacent lines and parent scope/provenance statement. Before ticking or rewriting a compound task or status line, print `clause: <old clause> → kept | closed (evidence) | moved (where)` for each of its clauses. Reconcile surviving tasks with the settled decision. For claimed deduplication, inspect the retained counterpart as evidence even when it was not edited. For reciprocal links, verify both endpoints only when reciprocity was intended.
 
-**Before saving durable prose:** a completed heading does not prove a scheduled event occurred. Flag provenance and pending/contingent clauses written into living docs (`rg --no-config -n -i '\b(pending|contingent|awaiting|depends on|regardless of|if (no|un\w+)|not yet|to be (confirmed|tested)|(not|wasn.t) (raised|discussed|mentioned))\b'` over the authored spans finds candidates): keep the volatile status only in its canonical decision or status home and link to it per §12's one-owner rule; frozen records and durable source provenance stay.
+**Before saving durable prose:** a completed heading does not prove a scheduled event occurred. Flag provenance and pending/contingent clauses written into living docs (`rg --no-config -n -i '\b(pending|contingent|awaiting|depends on|regardless of|if (no|un\w+)|unless|closes if|until|untested|not yet|to be (confirmed|tested)|(not|wasn.t) (raised|discussed|mentioned))\b'` over the authored spans finds candidates): keep the volatile status only in its canonical decision or status home and link to it per §12's one-owner rule; frozen records and durable source provenance stay.
 
 
 **Semantic conformance checks (use the applicable rows, not a new pass per anecdote):**
@@ -182,7 +182,7 @@ Output: `✓ Quality check: B bounded semantic files full-read; T large/referenc
 | Locators and owning context | Resolve bare paths against the document's defined shorthand. Read a linked parent hub's constraints and each destination heading before changing a still-valid SSOT locator. Use code locators for extensionless scripts rather than unresolved wikilinks. New guides need their owning index/table row or an explicit exclusion; a cross-area move needs a route from the destination area's index/hub. |
 | Renders | A session-rendered PDF/image is semantic output, not an imported reference: inspect a representative page visually plus each outcome-critical region. Regenerate sibling PDF/HTML/site renders after the final source edit and verify the final edited content appears; timestamps/text extraction alone do not prove visual fidelity. For vault binaries, stage and inspect outside the vault, then install through §5’s binary ingress/replacement route and verify byte equality; never render directly over the vault target. |
 
-Run and display the count-word/ordinal/back-reference/relative-time scan over final authored spans, including replacement/deletion seams and Files descriptions. Set `SCAN_INPUT` in the same call as the scan, to each retained authored span or the printed `SESSION_BLOCK` path; this scan finds candidates rather than proving prose valid.
+Run and display the count-word/ordinal/back-reference/relative-time scan on final authored spans, including Files descriptions. Reread each replacement, deletion or insertion in place. Save only the changed text plus the nearest surviving sentence or table row on each available side (just the neighbours after deletion). Mid-paragraph, include complete sentences even on one line. Record the file and starting line. Set `SCAN_INPUT` in the same call to each excerpt’s path or the printed `SESSION_BLOCK` path. Check referents, including named sections, even on a miss. Preserve historical quotes.
 
 <!-- BEGIN DURABILITY SCAN -->
 ```bash
@@ -191,6 +191,7 @@ SCAN_RC=0
 WEEKDAY='\b(mon(day)?|tue(s(day)?)?|wed(nesday)?|thu(r(s(day)?)?)?|fri(day)?|sat(urday)?|sun(day)?)\b'
 rg --no-config -n -i \
   -e '\b(one|two|three|four|five|six|seven|eight|nine|ten|both|all|first|second|third|former|latter|above|below)\b' \
+  -e '\b(same[[:blank:]]+assertion|went[[:blank:]]+the[[:blank:]]+other[[:blank:]]+way)\b' \
   -e '\b(lines?[[:blank:]]+[0-9]+([–-][0-9]+)?|this (line|section|year|month|quarter|week|morning|evening))\b' \
   -e "\b(tomorrow|yesterday|next (day|week)|tonight|today(['’]s)?|currently|as of now)\b" \
   -e "$WEEKDAY"'[[:blank:]]*($|[^[:blank:]0-9,]|,[[:blank:]]*($|[^[:blank:]0-9]))' \
@@ -220,17 +221,55 @@ mkdir -p "$EXTRACT_DIR"; rm -f "$SESSION_BLOCK" "$SESSION_PATHS"  # a failed rer
 python3 - "$SESSION_LOG" "$N" "$SESSION_BLOCK" "$SESSION_PATHS" "{VAULT}" <<'PY' || { rm -f "$SESSION_BLOCK" "$SESSION_PATHS"; exit 1; }
 from pathlib import Path
 import re, sys
+
+def structural_lines(lines):
+    """Mask fenced examples without moving line boundaries in the original."""
+    visible = lines.copy()
+    fence = ""
+    for i, line in enumerate(lines):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if fence or match:
+            visible[i] = ""
+        if not match:
+            continue
+        run, info = match.groups()
+        if not fence:
+            if run.startswith("`") and "`" in info:
+                raise ValueError("malformed backtick fence")
+            fence = run
+        elif run.startswith(fence) and not info.strip(" \t"):
+            fence = ""
+    if fence:
+        raise ValueError("unterminated Markdown fence")
+    return visible
+
+
+def session_headings(visible):
+    heads = []
+    for i, line in enumerate(visible):
+        if line.startswith("## Session "):
+            match = re.match(r"^## Session ([0-9]+)(?:[ \t]|$)", line.rstrip("\r\n"))
+            if not match:
+                raise ValueError(f"malformed session heading at line {i + 1}")
+            heads.append((i, match[1].lstrip("0") or "0"))
+    return heads
+
 log, number, block_out, paths_out, vault = sys.argv[1:]
-lines = Path(log).read_text(encoding="utf-8").splitlines(keepends=True)
-heads = [(i, re.match(r"^## Session ([0-9]+)(?:\s+-|\s*$)", line)) for i, line in enumerate(lines)]
-heads = [(i, m.group(1)) for i, m in heads if m]
-found = [j for j, (_, n) in enumerate(heads) if n == str(int(number))]
+lines = Path(log).read_bytes().decode("utf-8").splitlines(keepends=True)
+try:
+    visible = structural_lines(lines)
+    heads = session_headings(visible)
+except ValueError as exc:
+    raise SystemExit(f"ERROR: {exc}")
+number = number.lstrip("0") or "0"
+found = [j for j, (_, n) in enumerate(heads) if n == number]
 if len(found) != 1:
     raise SystemExit("ERROR: assigned session is absent or duplicated")
 j = found[0]; start = heads[j][0]; end = heads[j+1][0] if j+1 < len(heads) else len(lines)
-block = "".join(lines[start:end]); Path(block_out).write_text(block, encoding="utf-8")
+Path(block_out).write_bytes("".join(lines[start:end]).encode("utf-8"))
 paths = []; identities = set(); in_files = False
-for line in block.splitlines():
+for line in visible[start:end]:
+    line = line.rstrip("\r\n")
     if line.startswith("### "):
         in_files = line.strip() in ("### Files Created", "### Files Updated", "### Files Deleted")
         continue

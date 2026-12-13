@@ -81,8 +81,9 @@
 #               is neither a REVIEW nor a FAIL: it prints
 #               "INFO backfill: row annotated (deleted|remote) not compared: <path>"
 #   searches    only with --search-receipts: the LIVE SEARCH block writes a
-#               "<RAW_OUT>.receipt" record (phase, match_mode, exit_status,
-#               needle) beside each raw output. Every (needle, match mode)
+#               "<RAW_OUT>.receipt" beside each raw output. This presence check
+#               reads phase, match_mode, exit_status and needle. Step 8 uses
+#               park-search-compare.py for content. Every (needle, match mode)
 #               recorded under the given directories needs a receipt with
 #               phase "final", exit status 0 or 1 and its raw output still
 #               present. A needle searched before the final pass and not
@@ -195,19 +196,51 @@ for i in "${!REFERENCES[@]}"; do
 done
 
 # --- numbering ---------------------------------------------------------------
-DUPES=$(grep -E '^## Session [0-9]+ ' "$LOG" | awk '{print $3}' | sort | uniq -d || true)
+# Inspect only structural lines. Keep the empty-Files path independent of Python.
+if ! STRUCTURE=$(awk '
+    { sub(/\r$/, "") }
+    /^ ? ? ?(```|~~~)/ {
+        sub(/^ */, "")
+        match($0, /^`+|^~+/)
+        run = substr($0, 1, RLENGTH)
+        info = substr($0, RLENGTH + 1)
+        if (!fence) {
+            if (run ~ /^`/ && info ~ /`/) exit 1
+            fence = run
+        } else if (index(run, fence) == 1 && info ~ /^[ \t]*$/) {
+            fence = ""
+        }
+        next
+    }
+    fence { next }
+    /^## Session / {
+        if ($0 !~ /^## Session [0-9]+([ \t]|$)/) exit 1
+        number = $3
+        sub(/^0+/, "", number)
+        print "## Session " (number == "" ? "0" : number)
+        next
+    }
+    { print }
+    END { if (fence) exit 1 }
+' "$LOG"); then
+    fail numbering "malformed session heading or Markdown fence in log"
+    echo "RESULT: FAIL ($FAILS fail, $REVIEWS review)"
+    exit 1
+fi
+N=$(sed 's/^0*//;s/^$/0/' <<< "$N")
+DUPES=$(awk '/^## Session / {print $3}' <<< "$STRUCTURE" | sort | uniq -d)
 if [ -n "$DUPES" ]; then
     fail numbering "duplicate session number(s) in log: $(echo "$DUPES" | tr '\n' ' ')"
 else
     pass numbering "no duplicate session numbers"
 fi
-COUNT_N=$(grep -c -E "^## Session $N " "$LOG" || true)
+COUNT_N=$(grep -cFx "## Session $N" <<< "$STRUCTURE" || true)
 if [ "$COUNT_N" -ne 1 ]; then
     fail numbering "expected exactly one '## Session $N' heading, found $COUNT_N"
 fi
 
 # --- extract Session N block -------------------------------------------------
-BLOCK=$(awk -v n="$N" '$0 ~ "^## Session " n " " {p=1; next} p && /^## Session /{exit} p' "$LOG")
+BLOCK=$(awk -v n="$N" '/^## Session / {p=($0 == "## Session " n); next} p' <<< "$STRUCTURE")
 
 # --- sections ----------------------------------------------------------------
 # Feed the captured block directly. With `pipefail`, `printf | grep -q` reports
@@ -1266,9 +1299,22 @@ done
 # --- final search receipts ---------------------------------------------------
 # Opt-in. A helper that cannot run is a FAIL, never a silent pass.
 if [ "${#SEARCH_DIRS[@]}" -gt 0 ]; then
-    if SEARCH_LINES=$(python3 -c 'import json, sys
+    if SEARCH_LINES=$(python3 -c 'import json, re, sys
 from pathlib import Path
 SUFFIX = ".receipt"
+LEGACY = {"phase", "match_mode", "exit_status"}
+EXTENDED = LEGACY | {"scope_sha256", "stdout_sha256", "stderr_sha256", "records"}
+
+def parse_header(head):
+    # Each header value is a single token. Content integrity belongs to park-search-compare.py.
+    fields = {}
+    for line in head.split("\n"):
+        key, sep, value = line.partition(": ")
+        if not sep or key in fields or not re.fullmatch(r"[^\s:\0]+", value):
+            return None
+        fields[key] = value
+    return fields if fields.keys() in (LEGACY, EXTENDED) else None
+
 needles, problems = {}, []
 for arg in sys.argv[1:]:
     root = Path(arg)
@@ -1281,9 +1327,9 @@ for arg in sys.argv[1:]:
     for path in found:
         # The needle is the last field and runs to the end of the record.
         head, sep, needle = path.read_bytes().decode("utf-8", "backslashreplace").partition("\nneedle: ")
-        fields = dict(line.split(": ", 1) for line in head.split("\n") if ": " in line)
+        fields = parse_header(head)
         needle = needle[:-1] if needle.endswith("\n") else needle
-        if not sep or not needle or not all(k in fields for k in ("phase", "match_mode", "exit_status")):
+        if not sep or not needle or fields is None:
             problems.append("malformed search receipt: " + str(path))
             continue
         usable = (fields["phase"] == "final" and fields["exit_status"] in ("0", "1")

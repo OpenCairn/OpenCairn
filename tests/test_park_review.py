@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -390,6 +391,41 @@ class ParkReviewTests(unittest.TestCase):
         self.assertEqual(groups[0]["read_path"], "/snapshots/source")
         self.assertEqual(groups[0]["paths"], ["/repo/source.md", "/live/source.md"])
         self.assertEqual(groups[0]["reasons"], ["source", "live copy"])
+
+    def test_session_examples_preserve_section_text_and_entry_bytes(self):
+        for fence, newline in (("```", "\n"), ("~~~~", "\r\n")):
+            with self.subTest(fence=fence):
+                summary = (f"Quoted\n   {fence}markdown\n```text\n## Session 8 - example\n"
+                           "### Files Updated\n- `decoy.md` - sample\n## Session 1 - example\n"
+                           f" {fence}{fence[0]}\t\nStill here.")
+                files = ("- `real.md` - edit\n````md\n```\n### Files Deleted\n"
+                         "- `hidden.md` - sample\n````\n- `next.md` - edit")
+                first = f"## Session 1 - Assigned\n### Summary\n{summary}\n### Files Updated\n{files}"
+                later = "## Session 2 - Later\n### Files Updated\n- `other.md` - other"
+                preamble = "~~~\n## Session 1 - sample\n~~~\n"
+                text = (preamble + first + "\n" + later).replace("\n", newline)
+                block, sections = park_review.extract_session_text(text, 1, Path("day.md"))
+                self.assertEqual(block, first)
+                self.assertEqual(sections, {"Summary": summary, "Files Updated": files})
+                self.assertEqual(park_review.parse_file_lines(sections["Files Updated"], Path("."), {}),
+                                 ["real.md", "next.md"])
+                self.assertEqual(park_review.extract_session_text(text, 2, Path("day.md"))[0], later)
+                self.assertEqual(park_review.session_entries(text.encode()), (
+                    preamble.replace("\n", newline).encode(),
+                    [(b"1", (first + "\n").replace("\n", newline).encode()),
+                     (b"2", later.replace("\n", newline).encode())]))
+                with self.assertRaisesRegex(SystemExit, "found 0"):
+                    park_review.extract_session_text(text, 8, Path("day.md"))
+
+    def test_ambiguous_session_structure_fails_closed(self):
+        for suffix in ("## Session 1 - Duplicate", "## Session 01 - Duplicate",
+                       "## Session invalid", "```md`\n```", "~~~~\n~~~", "```\n~~~",
+                       "```\n``` trailing\n## Session 2 - Later"):
+            with self.subTest(suffix=suffix):
+                text = "## Session 1 - Assigned\n### Summary\nQuoted\n" + suffix
+                with self.assertRaises(SystemExit):
+                    park_review.extract_session_text(text, 1, Path("day.md"))
+                self.assertIsNone(park_review.session_entries(text.encode()))
 
     def test_files_list_keeps_hyphenated_filename(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1350,6 +1386,80 @@ class AuthoredBinaryReviewTests(unittest.TestCase):
                                  str(self.log), "--number", "1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unclassified non-text artefact", result.stderr)
+
+
+class BriefAttestationTests(unittest.TestCase):
+    setUp = AuthoredBinaryReviewTests.setUp
+    run_review = AuthoredBinaryReviewTests.run_review
+    write_log = AuthoredBinaryReviewTests.write_log
+    classify = AuthoredBinaryReviewTests.classify
+
+    def test_physical_paths_from_brief_match_recorder(self) -> None:
+        note = self.vault / "note.md"
+        copy = self.vault / "identical copy.md"
+        other = self.vault / "other.md"
+        note.write_text("Shared text.\n", encoding="utf-8")
+        shutil.copyfile(note, copy)
+        other.write_text("Different text.\n", encoding="utf-8")
+        first, second = self.vault / "first link.md", self.vault / "second link.md"
+        for link in (first, second):
+            link.symlink_to(note)
+        self.write_log([first, note, second, copy, other], [])
+        for path in (note, copy, other, self.log):
+            self.classify(path)
+        built = self.run_review("build", "--vault", str(self.vault), "--session-log",
+                                str(self.log), "--number", "1")
+        self.assertEqual(built.returncode, 0, built.stderr)
+
+        # Use only the reviewer-visible brief and snapshots to construct the report.
+        packet = self.root / "review-brief.md"
+        brief = packet.read_text(encoding="utf-8")
+        aliases = brief.split("## Lexical aliases and physical identities")[1].split("## Review modes")[0]
+        self.assertIn("Coverage only", aliases)
+        self.assertNotIn("Byte-identical aliases are attested", brief)
+        for link in (first, second):
+            self.assertIn(f"`{link}` -> `{note}`", aliases)
+        full = brief.split("### Bounded semantic files")[1].split("### Reference and large")[0]
+        groups = full.split("- Read immutable review copy once: ")[1:]
+        self.assertEqual(len(groups), 3)
+        pairs = []
+        for group in groups:
+            [(snapshot, stated)] = re.findall(
+                r"verify source bytes at `([^`]+)` → `([0-9a-f]{64})`", group)
+            digest = park_review.sha256(Path(snapshot))
+            self.assertEqual(digest, stated)
+            paths = re.findall(r"^  - Required ATTEST path: `([^`]+)`$", group, re.MULTILINE)
+            self.assertTrue(paths, group)
+            pairs.extend((path, digest) for path in paths)
+        expected = [(str(p), park_review.sha256(p)) for p in (note, copy, other, self.log)]
+        self.assertCountEqual(pairs, expected)
+
+        def record(rows):
+            report = "".join(f"ATTEST {digest} {path}\n" for path, digest in rows)
+            report += f"COMPLETE {park_review.sha256(packet)}\nTerminal state: clean\n"
+            return self.run_review("record-audit", "--reviewer", "fixture", "--from-brief", stdin=report)
+
+        accepted = record(pairs)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        [receipt] = (self.config / ".session-state/.park-audit-receipts").glob("audit-*.json")
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "clean")
+        self.assertCountEqual([(item["path"], item["sha256"]) for item in saved["files"]], pairs)
+
+        def reject(rows, reason):
+            result = record(rows)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+
+        reject([*pairs, (str(first), park_review.sha256(note))],
+               f"duplicate audit attestation for {note}")
+        reject([(p, h) for p, h in pairs if p != str(copy)],
+               f"review report lacks paired attestation(s): {copy}")
+        reject([(p, "0" * 64 if p == str(note) else h) for p, h in pairs],
+               f"review report attests wrong SHA-256 for {note}")
+        second.unlink()
+        second.symlink_to(copy)
+        reject(pairs, f"attributed alias changed after review: {second}")
 
 
 class PreservedMoveReceiptTests(unittest.TestCase):

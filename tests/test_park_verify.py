@@ -37,6 +37,19 @@ def verify(vault: Path, log: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 class ParkVerifyTests(unittest.TestCase):
+    def test_invalid_log_structure_cannot_pass_with_a_complete_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = make_vault(Path(tmp))
+            log = write_log(vault)
+            original = log.read_text()
+            for suffix in ("````md\n```", "~~~\n```", "```m`d\n```",
+                           "## Session invalid", "## Session 01 - Duplicate"):
+                with self.subTest(suffix=suffix):
+                    log.write_text(original + suffix)
+                    result = verify(vault, log)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("FAIL numbering", result.stdout)
+
     def test_broken_installed_symlink_does_not_count_as_checked_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = make_vault(Path(tmp))
@@ -1357,6 +1370,74 @@ class SearchReceiptTests(unittest.TestCase):
 
     def searches(self, result: subprocess.CompletedProcess) -> list:
         return [line for line in result.stdout.splitlines() if " searches: " in line]
+
+    def test_conflicting_headers_fail_in_either_order(self) -> None:
+        record = search_receipt(self.receipts, "a", "alpha", "final", 1)
+        original = record.read_text()
+        for extra in ("phase: initial", "exit_status: 2", "match_mode: word"):
+            for first in (True, False):
+                with self.subTest(extra=extra, first=first):
+                    line = extra + "\n"
+                    record.write_text(line + original if first else original.replace("needle: ", line + "needle: "))
+                    result = self.run_receipts()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(self.searches(result), [f"FAIL searches: malformed search receipt: {record}"])
+
+    def test_valid_final_cannot_hide_malformed_headers(self) -> None:
+        valid = search_receipt(self.receipts, "ok", "alpha", "final", 1).read_text()
+        malformed = [
+            line + "\n" + valid for line in (
+                "phase: initial", "exit_status: 2", "phase: final", "exit_status: 1", "match_mode: fixed",
+                "phase:initial", " phase: initial", "exit_status : 2", "junk", "", ": value", "records: 0",
+            )
+        ]
+        for field in ("phase: final", "match_mode: fixed", "exit_status: 1", "needle: alpha"):
+            malformed.append(valid.replace(field, field.split(":")[0] + ": "))
+        malformed.append(valid.replace("fixed", " \t"))
+        expected = []
+        for i, text in enumerate(malformed):
+            record = search_receipt(self.receipts / "nested", f"bad-{i:02}", "alpha", "final", 1)
+            record.write_text(text)
+            expected.append(f"FAIL searches: malformed search receipt: {record}")
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), expected)
+
+    def test_extended_no_hit_and_duplicate_metadata(self) -> None:
+        record = search_receipt(self.receipts / "nested", "final", "alpha", "final", 1)
+        empty = hashlib.sha256(b"").hexdigest()
+        metadata = (f"scope_sha256: {hashlib.sha256(b'scope').hexdigest()}\n"
+                    f"stdout_sha256: {empty}\nstderr_sha256: {empty}\nrecords: 0\n")
+        extended = record.read_text().replace("needle: ", metadata + "needle: ")
+        record.write_text(extended)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), ["PASS searches: 1 searched needle(s) each have a final receipt"])
+        record.write_text(extended.replace("records: 0\n", "records: 0\nrecords: 0\n"))
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), [f"FAIL searches: malformed search receipt: {record}"])
+
+    def test_field_like_lines_remain_part_of_the_needle(self) -> None:
+        needle = "alpha\nphase: initial\nexit_status: 2\nneedle: beta"
+        search_receipt(self.receipts, "i", needle, "initial", 1)
+        search_receipt(self.receipts, "short", "alpha", "final", 1)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), [
+            r'FAIL searches: no final receipt with exit status 0 or 1 for needle "alpha\nphase: initial\nexit_status: 2\nneedle: beta" [fixed]'])
+        search_receipt(self.receipts, "full", needle.upper(), "final", 1)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), ["PASS searches: 2 searched needle(s) each have a final receipt"])
+
+    def test_no_hit_needs_its_own_output(self) -> None:
+        search_receipt(self.receipts, "other", "beta", "final", 1)
+        search_receipt(self.receipts / "nested", "f", "alpha", "final", 1, raw=False)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), [
+            'FAIL searches: no final receipt with exit status 0 or 1 for needle "alpha" [fixed]'])
 
     def test_check_is_absent_without_the_option(self) -> None:
         search_receipt(self.receipts, "a", "old value", "initial", 0)

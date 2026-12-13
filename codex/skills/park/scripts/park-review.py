@@ -1429,6 +1429,76 @@ def web_run_opens(source: str) -> bool:
                 return True
     return False
 
+
+TOOL_RESULTS = ("function_call_output", "custom_tool_call_output", "tool_result")
+
+
+def tool_events(line: str) -> list[dict]:
+    """Decode a native response item or the individual blocks of a message."""
+    outer = decoded_json(line)
+    if not isinstance(outer, dict):
+        return []
+    value = decoded_json(outer.get("payload", outer))
+    if not isinstance(value, dict):
+        return []
+    if value.get("type") in ("function_call", "custom_tool_call", "tool_use", *TOOL_RESULTS):
+        return [value]
+    message = value.get("message", value)
+    if isinstance(message, dict) and isinstance(message.get("content"), list):
+        return [event for event in message["content"] if isinstance(event, dict)]
+    return [value]
+
+
+def result_id(event: dict) -> str:
+    return tool_id(event.get("tool_use_id" if event.get("type") == "tool_result" else "call_id"))
+
+
+def result_failed(event: dict) -> bool:
+    return bool(event.get("is_error") or event.get("isError"))
+
+
+def retained_result_failed(item: dict) -> bool:
+    """Check the hash-verified raw snapshot, including for pre-flag records."""
+    if item.get("is_error"):
+        return True
+    # A line may contain sibling results. Async waits need the returning call,
+    # not the original invocation named by parent_call_id.
+    if not item.get("call_id") or not item.get("raw_path"):
+        die("missing retained tool result identity")
+    events = tool_events(Path(item["raw_path"]).read_text(encoding="utf-8"))
+    matches = [event for event in events if event.get("type") in TOOL_RESULTS
+               and result_id(event) == item["call_id"]]
+    if len(matches) != 1:
+        die(f"cannot identify a unique retained tool result for call {item['call_id']}")
+    event = matches[0]
+    body = tool_text(event.get("output", event.get("content", "")))
+    if sha256_bytes(body.encode("utf-8")) != item.get("text_sha256"):
+        die(f"retained tool result text mismatch for call {item['call_id']}")
+    return result_failed(event)
+
+
+def tool_id(value: object) -> str:
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def unique_origin(item: dict, index: dict) -> bool:
+    """Check both ends against the whole generation, including later imports."""
+    if item.get("identity") != "bound":
+        return False
+    calls = index.get("calls", {})
+    ident, parent = item["call_id"], item["parent_call_id"]
+    if not all(key and len(calls.get(key, {})) == 1 for key in (ident, parent)):
+        return False
+    if "cell_id" in item:
+        return index.get("cells", {}).get(item["cell_id"]) == parent
+    return ident == parent
+
+
+def tool_binding(item: dict) -> tuple:
+    return tuple(item.get(key) for key in ("call_id", "parent_call_id", "cell_id",
+                                           "raw_sha256", "text_sha256", "invocation"))
+
+
 def cmd_capture_tools(args: argparse.Namespace) -> int:
     """Index actual tool returns, pairing native custom calls and async waits."""
     _, root, _, _ = state_paths(args.session_id)
@@ -1438,8 +1508,17 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
     if not isinstance(index, dict) or not isinstance(index.get("records"), list):
         die("malformed tool source index")
     records = index["records"]
+    # Pair in transcript order, but remember every distinct input across imports.
+    # Legacy output-only records cannot establish uniqueness, even on replay.
+    inputs = index.setdefault("calls", {})
+    owners = index.setdefault("cells", {})
     calls: dict[str, dict] = {}
     cells: dict[str, dict] = {}
+    for item in records:
+        if "identity" not in item:
+            item["identity"] = "legacy"
+            for key in (item["call_id"], item["parent_call_id"]):
+                inputs.setdefault(key, {})["legacy"] = None
     seen = {(item.get("call_id"), item.get("raw_sha256")) for item in records}
     added = 0
     with transcript.open("rb") as handle:
@@ -1448,53 +1527,55 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 line = raw_line.decode("utf-8")
             except UnicodeDecodeError:
                 die(f"tool transcript is not UTF-8 at line {line_number}; retain it with capture --raw-file")
-            try:
-                outer = decoded_json(line)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(outer, dict):
-                continue
-            value = decoded_json(outer.get("payload", outer))
-            if not isinstance(value, dict):
-                continue
-            message = value.get("message", value)
-            events = ([value] if value.get("type") in (
-                "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output")
-                else message.get("content", []) if isinstance(message, dict)
-                and isinstance(message.get("content"), list) else [value])
-            for event in events:
-                if not isinstance(event, dict):
-                    continue
+            for event in tool_events(line):
                 kind = event.get("type")
                 if kind in ("function_call", "custom_tool_call", "tool_use"):
-                    ident = str(event.get("call_id") or event.get("id") or "")
-                    calls[ident] = {"id": ident, "name": event.get("name", "unknown"),
-                                    "arguments": decoded_json(event.get("arguments", event.get("input", {})))}
+                    ident = tool_id(event.get("id" if kind == "tool_use" else "call_id"))
+                    name = event.get("name") or "unknown"
+                    arguments = decoded_json(event.get("arguments", event.get("input", {})))
+                    signature = sha256_bytes(json.dumps([kind, name, arguments], sort_keys=True).encode())
+                    variants = inputs.setdefault(ident, {})
+                    if signature not in variants:
+                        variants[signature] = write_snapshot(root, raw_line)[0]
+                    call = {"id": ident, "name": name, "arguments": arguments}
+                    if name in ("functions.wait", "wait"):
+                        cell = tool_id(arguments.get("cell_id")) if isinstance(arguments, dict) else ""
+                        call.update(cell_id=cell, parent=cells.get(cell))
+                    if ident:
+                        calls.setdefault(ident, call)
                     continue
-                if kind not in ("function_call_output", "custom_tool_call_output", "tool_result"):
+                if kind not in TOOL_RESULTS:
                     continue
-                ident = str(event.get("call_id") or event.get("tool_use_id") or "")
+                ident = result_id(event)
                 call = calls.get(ident, {"id": ident, "name": "unknown", "arguments": {}})
-                parent = call
-                arguments = call.get("arguments")
-                if isinstance(arguments, dict) and arguments.get("cell_id") in cells:
-                    parent = cells[arguments["cell_id"]]
+                parent = call.get("parent") or call
+                bound = ident in calls and call.get("parent", call) is not None
                 output = event.get("output", event.get("content", ""))
                 body = tool_text(output)
                 match = re.search(r"Script running with cell ID\s+([\w-]+)", body)
-                if match:
-                    cells[match.group(1)] = parent
+                failed = result_failed(event)
+                if match and not failed:
+                    cell = match.group(1)
+                    # A wait can report its cell still running, never assign a new owner.
+                    owner = parent["id"] if bound and call.get("cell_id", cell) == cell else None
+                    if owners.setdefault(cell, owner) != owner:
+                        owners[cell] = None
+                    if owner:
+                        cells.setdefault(cell, parent)
                 raw_digest, raw_path = write_snapshot(root, raw_line)
                 if (ident, raw_digest) in seen:
                     continue
                 sources = tool_sources(parent.get("arguments"), output)
                 requested_sources = tool_sources(parent.get("arguments"), {})
                 entry = {"call_id": ident, "parent_call_id": parent.get("id"),
-                         "tool": call["name"], "source_tool": parent["name"],
+                         "tool": call["name"], "source_tool": parent["name"], "is_error": failed,
                          "sources": sources, "requested_sources": requested_sources,
                          "raw_sha256": raw_digest, "raw_path": str(raw_path),
                          "transcript": str(transcript), "line": line_number,
                          "metadata_only": not bool(body.strip()) or body.strip() in sources or bool(match), "support": []}
+                entry["identity"] = "bound" if bound else "unbound"
+                if "cell_id" in call:
+                    entry["cell_id"] = call["cell_id"]
                 # Keep decoded text as an immutable index for passage checks; the
                 # original JSON line remains available byte-for-byte beside it.
                 body_digest, body_path = write_snapshot(root, body.encode("utf-8"))
@@ -1511,7 +1592,15 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 records.append(entry)
                 seen.add((ident, raw_digest))
                 added += 1
-    atomic_json(index_path, index)
+    # A conflict may follow the output or arrive without any new result.
+    for item in records:
+        if not unique_origin(item, index):
+            if item["identity"] == "bound":
+                item["identity"] = "conflict"
+            item["support"] = []
+            item.pop("claimed", None)
+    if added or index != load_json(index_path, None):
+        atomic_json(index_path, index)
     for item in records:
         for path_key, digest_key in (("raw_path", "raw_sha256"), ("text_path", "text_sha256")):
             retained = Path(str(item.get(path_key, "")))
@@ -1525,10 +1614,14 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
         if (not isinstance(claim, dict) or not isinstance(claim.get("source"), str)
                 or not isinstance(claim.get("passage"), str) or not claim["passage"].strip()):
             die("each source claim requires a source and nonempty literal passage")
-        matches = [item for item in records if claim["source"] in item["sources"]
-                   and (not claim.get("call_id") or claim["call_id"] in (item["call_id"], item["parent_call_id"]))
+        if "call_id" in claim and not tool_id(claim["call_id"]):
+            die("source claim call_id must be a nonempty string")
+        matches = [item for item in records if unique_origin(item, index)
+                   and claim["source"] in item["sources"]
+                   and ("call_id" not in claim or claim["call_id"] in (item["call_id"], item["parent_call_id"]))
                    and not item["metadata_only"]
-                   and claim["passage"] in Path(item["text_path"]).read_bytes().decode("utf-8")]
+                   and claim["passage"] in Path(item["text_path"]).read_bytes().decode("utf-8")
+                   and not retained_result_failed(item)]
         if not matches:
             die(f"no captured passage supports source claim: {claim['source']}")
         bound = sorted({str(item["parent_call_id"]) for item in matches})
@@ -1564,7 +1657,8 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
             text=f"Invocation: {item.get('invocation', 'not retained')}\n\n{claim['passage']}",
             source=claim["source"], provenance=provenance, passage=claim["passage"])
         supported.add(identity)
-    atomic_json(index_path, index)
+    if resolved:
+        atomic_json(index_path, index)
     print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
 
@@ -1872,23 +1966,58 @@ def cmd_run_verifier(args: argparse.Namespace) -> int:
     return effective_returncode
 
 
+def structural_lines(lines: list[str]) -> list[str]:
+    """Mask fenced examples without moving line boundaries in the original."""
+    visible = lines.copy()
+    fence = ""
+    for i, line in enumerate(lines):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if fence or match:
+            visible[i] = ""
+        if not match:
+            continue
+        run, info = match.groups()
+        if not fence:
+            if run.startswith("`") and "`" in info:
+                raise ValueError("malformed backtick fence")
+            fence = run
+        elif run.startswith(fence) and not info.strip(" \t"):
+            fence = ""
+    if fence:
+        raise ValueError("unterminated Markdown fence")
+    return visible
+
+
+def session_headings(visible: list[str]) -> list[tuple[int, str]]:
+    heads = []
+    for i, line in enumerate(visible):
+        if line.startswith("## Session "):
+            match = re.match(r"^## Session ([0-9]+)(?:[ \t]|$)", line.rstrip("\r\n"))
+            if not match:
+                raise ValueError(f"malformed session heading at line {i + 1}")
+            heads.append((i, match[1].lstrip("0") or "0"))
+    return heads
+
+
 def extract_session_text(text: str, number: int, source: Path) -> tuple[str, dict[str, str]]:
     lines = text.splitlines()
-    heading = re.compile(rf"^## Session {number}(?:\s|$)")
-    starts = [index for index, line in enumerate(lines) if heading.match(line)]
-    if len(starts) != 1:
-        die(f"expected one Session {number} heading in {source}; found {len(starts)}")
-    start = starts[0]
-    end = next(
-        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## Session ")),
-        len(lines),
-    )
-    block_lines = lines[start:end]
+    try:
+        visible = structural_lines(lines)
+        heads = session_headings(visible)
+    except ValueError as exc:
+        die(f"{source}: {exc}")
+    matches = [j for j, (_, n) in enumerate(heads) if n == str(number)]
+    if len(matches) != 1:
+        die(f"expected one Session {number} heading in {source}; found {len(matches)}")
+    j = matches[0]
+    start = heads[j][0]
+    end = heads[j + 1][0] if j + 1 < len(heads) else len(lines)
     sections: dict[str, str] = {}
     current: str | None = None
     collected: list[str] = []
-    for line in block_lines[1:]:
-        if line.startswith("### "):
+    for i in range(start + 1, end):
+        line = lines[i]
+        if visible[i].startswith("### "):
             if current is not None:
                 sections[current] = "\n".join(collected).strip()
             current = line[4:].strip()
@@ -1897,11 +2026,18 @@ def extract_session_text(text: str, number: int, source: Path) -> tuple[str, dic
             collected.append(line)
     if current is not None:
         sections[current] = "\n".join(collected).strip()
-    return "\n".join(block_lines), sections
+    return "\n".join(lines[start:end]), sections
 
 
 def extract_session(log: Path, number: int) -> tuple[str, dict[str, str]]:
     return extract_session_text(log.read_text(encoding="utf-8"), number, log)
+
+
+def visible_file_lines(text: str) -> list[str]:
+    try:
+        return structural_lines(text.splitlines())
+    except ValueError as exc:
+        die(str(exc))
 
 
 def parse_file_lines(text: str, vault: Path, classifications: dict) -> list[str]:
@@ -1913,7 +2049,7 @@ def parse_file_rows(
 ) -> list[tuple[str, str | None]]:
     """Each Files row as (path, annotation); annotation is "deleted", "remote" or None."""
     rows: list[tuple[str, str | None]] = []
-    for line in text.splitlines():
+    for line in visible_file_lines(text):
         value = line.strip()
         if not value.startswith("- "):
             continue
@@ -2019,6 +2155,8 @@ def load_captures(root: Path) -> list[dict]:
     capture_dir = root / "captures"
     if not capture_dir.is_dir():
         return records
+    index = load_json(root / "tool-source-index.json", {})
+    bindings = {tool_binding(row) for row in index.get("records", []) if unique_origin(row, index)}
     for path in capture_dir.glob("*.json"):
         item = load_json(path, None)
         if isinstance(item, dict):
@@ -2036,7 +2174,13 @@ def load_captures(root: Path) -> list[dict]:
                     die(f"capture snapshot missing or corrupt: {source}")
             if item.get("kind") in ("evidence", "prestate"):
                 passage = item.get("passage")
-                if passage is None:
+                if tool and retained_result_failed(tool):
+                    # Preserve the historical receipt on disk. A failed read
+                    # cannot establish evidence or cover a source dependency.
+                    item["kind"] = "record"
+                    tool["is_error"] = True
+                    item["label"] = f"Failed tool result: {item['label']}"
+                elif passage is None:
                     # Keep old captures available without presenting unchecked text
                     # as support. Recapture with a passage when a claim relies on it.
                     item["kind"] = "record"
@@ -2045,6 +2189,9 @@ def load_captures(root: Path) -> list[dict]:
                     held = Path(held_path).read_bytes() if held_path else item.get("text", "").encode("utf-8")
                     if not isinstance(passage, str) or not passage.strip() or passage.encode("utf-8") not in held:
                         die(f"capture lacks its supporting passage: {item['_path']}")
+                if tool and (not unique_origin(tool, index) or tool_binding(tool) not in bindings):
+                    item["kind"] = "record"
+                    item["label"] = f"Unverified tool identity: {item['label']}"
             records.append(item)
     records.sort(key=lambda item: item.get("captured_at", ""))
     return records
@@ -2055,8 +2202,11 @@ def dependency_coverage(classifications: dict, captures: list[dict], attributed:
     known = {str(path) for path in attributed}
     requested: set[str] = set()
     for capture in captures:
+        if capture.get("tool_record") and capture.get("kind") == "record":
+            continue
         source = capture.get("source")
-        if isinstance(source, str) and source.startswith(("/", "~/")):
+        if (isinstance(source, str) and source.startswith(("/", "~/"))
+                and not capture.get("tool_record", {}).get("is_error")):
             known.add(str(canonical_path(source.split("#", 1)[0], vault)))
         requested.update(str(canonical_path(raw, vault)) for raw in capture.get("dependencies", []))
     for path in attributed:
@@ -2437,7 +2587,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         path for path, note in created_rows + updated_rows if note == "remote"
     )
     descriptions: dict[str, list[str]] = {}
-    for line in (sections.get("Files Created", "") + "\n" + sections.get("Files Updated", "")).splitlines():
+    file_text = sections.get("Files Created", "") + "\n" + sections.get("Files Updated", "")
+    for line in visible_file_lines(file_text):
         for raw, note in parse_file_rows(line, vault, classifications):
             if note not in ("deleted", "remote"):
                 descriptions.setdefault(str(canonical_path(raw, vault)), []).append(line)
@@ -2710,6 +2861,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         "",
         "## Lexical aliases and physical identities",
         "",
+        "Coverage only. Do not add ATTEST lines for symlink names.",
+        "",
         *alias_lines,
         "",
         "## Review modes",
@@ -2738,9 +2891,8 @@ def cmd_build(args: argparse.Namespace) -> int:
                     f"media type `{group['media_type']}` — bytes `{group['bytes']}` — "
                     f"SHA-256 `{group['sha256']}` — {reasons}"
                 )
-            lines.append("  - Original path(s) covered by this snapshot:")
             for path in group["paths"]:
-                lines.append(f"    - `{path}`")
+                lines.append(f"  - Required ATTEST path: `{path}`")
     else:
         lines.append("None")
 
@@ -2930,9 +3082,10 @@ def cmd_build(args: argparse.Namespace) -> int:
             "with a tool suited to the stated media type: render an image, or list an archive's members and "
             "read those a session claim depends on. Report the tool used and what it showed. A snapshot you "
             "cannot inspect that way is a coverage gap, not a clean read.",
-            "- Include exactly one machine-readable attestation line for every original path represented "
-            "by those groups: `ATTEST <sha256> <absolute-original-path>`. Byte-identical aliases are attested but "
-            "not reread. Do not wrap either field in backticks and do not leave trailing whitespace.",
+            "- For each `Required ATTEST path` in a full-read group, return exactly one line "
+            "`ATTEST <source-sha256> <absolute-physical-path>`. Use only those paths. "
+            "Distinct files with identical bytes share a read but need separate lines. "
+            "Do not wrap either field in backticks or leave trailing whitespace.",
             "- Do not reread files backed by a matching clean audit receipt.",
             "- For **Reference and large semantic artefacts**, verify the immutable source hash and, when present, the review-copy hash, "
             "then inspect only the listed targets needed to test session claims. Do not read the whole artefact merely "
@@ -2967,7 +3120,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             "Return: scope and coverage; findings tagged Layer 1–5 with exact file/line evidence and a "
             "concrete fix (a fix to a path already in the file list is stated as `<path>: description extension: <text>`), "
             "or one evidence-bearing clean line; files read with SHA-256; commands and quoted "
-            "outputs; coverage gaps; and the required `ATTEST` line for every full-read file. Finish with "
+            "outputs; coverage gaps; and one `ATTEST` line per `Required ATTEST path`. Finish with "
             "a separate `COMPLETE <SHA-256 of this brief's exact bytes>` line (compute the digest or use the "
             "digest supplied by the parent). Every new completion requires this binding, including "
             "full-read reviews; it does not attest a targeted artefact as full-read. Then finish with "
@@ -3143,52 +3296,35 @@ def validate_completion_manifest(manifest: dict, root: Path, report: str) -> lis
 
 def snapshot_preserved_with_new_sessions(snapshot: Path, live: Path) -> bool:
     """Prove a log append without interpreting free-text inspection targets."""
-    heading = re.compile(rb"^## Session ([0-9]+)(?:[ \t\r\n]|$)")
-    seen: set[bytes] = set()
-    last_byte = b""
-    with snapshot.open("rb") as prior, live.open("rb") as current:
-        for line in prior:
-            if current.read(len(line)) != line:
-                return False
-            last_byte = line[-1:]
-            match = heading.match(line)
-            if match:
-                seen.add(match.group(1).lstrip(b"0") or b"0")
-        # A previously unterminated line must end before a fresh heading starts.
-        if last_byte and last_byte != b"\n" and current.readline(3) not in (b"\n", b"\r\n"):
-            return False
-        added_session = False
-        for line in current:
-            match = heading.match(line)
-            if not added_session and line.strip() and not match:
-                return False
-            if match:
-                number = match.group(1).lstrip(b"0") or b"0"
-                if number in seen:
-                    return False
-                seen.add(number)
-                added_session = True
-        return added_session
+    before = snapshot.read_bytes()
+    after = live.read_bytes()
+    if not after.startswith(before):
+        return False
+    tail = after[len(before):]
+    if before and not before.endswith(b"\n") and not tail.startswith((b"\n", b"\r\n")):
+        return False
+    prior, added = session_entries(before), session_entries(tail)
+    if prior is None or added is None or added[0].strip() or not added[1]:
+        return False
+    seen = {n for n, _ in prior[1]}
+    return all(n not in seen for n, _ in added[1])
 
 
 def session_entries(data: bytes) -> tuple[bytes, list[tuple[bytes, bytes]]] | None:
     """Split a log into its preamble and numbered `## Session` entries, byte-exact."""
-    heading = re.compile(rb"^## Session ([0-9]+)(?:[ \t\r\n]|$)")
-    preamble = b""
-    entries: list[tuple[bytes, bytes]] = []
-    for line in data.splitlines(keepends=True):
-        if line.startswith(b"## Session "):
-            match = heading.match(line)
-            if not match:
-                return None
-            number = match.group(1).lstrip(b"0") or b"0"
-            if any(number == seen for seen, _ in entries):
-                return None
-            entries.append((number, line))
-        elif entries:
-            entries[-1] = (entries[-1][0], entries[-1][1] + line)
-        else:
-            preamble += line
+    try:
+        lines = data.decode("utf-8").splitlines(keepends=True)
+        heads = session_headings(structural_lines(lines))
+    except ValueError:
+        return None
+    if len({n for _, n in heads}) != len(heads):
+        return None
+    starts = [i for i, _ in heads] + [len(lines)]
+    preamble = "".join(lines[:starts[0]]).encode("utf-8")
+    entries = [
+        (n.encode(), "".join(lines[start:end]).encode("utf-8"))
+        for (start, n), end in zip(heads, starts[1:])
+    ]
     return preamble, entries
 
 

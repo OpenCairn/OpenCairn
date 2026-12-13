@@ -250,19 +250,33 @@ EXCL=(-g '!**/06 Archive/**' -g '!**/07 System/.Provenance/**' -g '!**/.git/**'
       -g '!**/node_modules/**' -g '!**/__pycache__/**' -g '!**/.cache/**'
       -g '!*.lock' -g '!*.csv' -g '!*.tsv' -g '!*.jsonl' -g '!*.ndjson' -g '!*.xmp'
       --iglob '!*.{png,jpg,jpeg,webp,gif,heic,heif,bmp,ico,tif,tiff,avif,psd,xcf,arw,cr2,cr3,nef,dng,raf,orf,rw2,mp4,mov,mkv,webm,avi,m4v,mp3,m4a,wav,ogg,flac,opus,aac,woff,woff2,ttf,otf,eot,zip,gz,tgz,bz2,xz,7z,rar,zst,tar,docx,xlsx,pptx,odt,ods,odg,ots}')
-CMD=(rg --no-config --hidden --no-ignore -n -F -i "${EXCL[@]}" --max-filesize 2M)
+CMD=(rg --no-config --hidden --no-ignore --null -n -F -i "${EXCL[@]}" --max-filesize 2M)
 case "$MATCH_MODE" in fixed|phrase) ;; word) CMD+=(-w) ;; *) echo 'ERROR: invalid match mode' >&2; exit 2 ;; esac
 cd "$VAULT" || exit 2
-[ ! -e "$RAW_OUT" ] && [ ! -L "$RAW_OUT" ] && [ ! -e "$RAW_ERR" ] && [ ! -L "$RAW_ERR" ] || { echo 'ERROR: receipt path already exists' >&2; exit 2; }
-printf 'argv:'; printf ' %q' "${CMD[@]}" -- "$NEEDLE" .; printf '\ncwd: %s\n' "$PWD"
-RC=0
-"${CMD[@]}" -- "$NEEDLE" . > "$RAW_OUT" 2> "$RAW_ERR" || RC=$?
-printf 'exit_status: %s\n' "$RC"
-sha256sum "$RAW_OUT" "$RAW_ERR" || exit $?
-printf 'records: %d\n' "$(wc -l < "$RAW_OUT")"
-[ "$RC" -le 1 ] || exit "$RC"
+for file in "$RAW_OUT" "$RAW_ERR" "$RAW_OUT.receipt"; do
+    [ ! -e "$file" ] && [ ! -L "$file" ] || { echo 'ERROR: receipt path already exists' >&2; exit 2; }
+done
+CMD+=(-- "$NEEDLE" .)
+printf 'argv:'; printf ' %q' "${CMD[@]}"; printf '\ncwd: %s\n' "$PWD"
+(
+    set -C -o pipefail
+    exec 3>"$RAW_OUT" 4>"$RAW_ERR" 5>"$RAW_OUT.receipt" || exit 2
+    RC=0
+    "${CMD[@]}" >&3 2>&4 || RC=$?
+    printf 'exit_status: %s\n' "$RC"
+    scope=$(printf '%s\0' "$PWD" "${CMD[@]}" | sha256sum) || exit 2
+    out=$(sha256sum < "$RAW_OUT") || exit 2
+    err=$(sha256sum < "$RAW_ERR") || exit 2
+    count=$(wc -l < "$RAW_OUT") || exit 2
+    printf '%s  %s\n%s  %s\nrecords: %d\n' "${out%% *}" "$RAW_OUT" "${err%% *}" "$RAW_ERR" "$count"
+    printf 'phase: %s\nmatch_mode: %s\nexit_status: %s\nscope_sha256: %s\nstdout_sha256: %s\nstderr_sha256: %s\nrecords: %d\nneedle: %s\n' \
+        "${SEARCH_PHASE:-initial}" "$MATCH_MODE" "$RC" "${scope%% *}" "${out%% *}" "${err%% *}" "$count" "$NEEDLE" >&5 || exit 2
+    [ "$RC" -le 1 ] || exit "$RC"
+) || exit $?
 ```
 <!-- END LIVE SEARCH -->
+
+Keep `$RAW_OUT.receipt` beside stdout. Its scope digest covers the NUL-delimited cwd and complete argv. Each LF-terminated hit is `path<NUL>line:text`. Preserve CR and colons. LF in names and binary notices need a separate check.
 
 Exactly one final `.` is the search root; punctuation is never appended to argv. Exit 0 means hits and 1 checked-no-match; a higher status voids that needle's hits. Give long jobs the harness maximum timeout; retain their actual handle/deadline and rerun a failed needle with an explicitly scoped boundary, never kill by pattern. A batch of literal needles may share one background job only with unchanged exclusions, complete per-needle outputs/statuses and initial/final accounting; one aggregate status/count is insufficient.
 
@@ -300,6 +314,8 @@ Before accepting an existing or rewritten task as coverage, compare its trigger,
 Output: `✓ Routed: [item] → [target] (map row: [row | absent from table])` per item. When no tasks were routed, cite dedup hits, recorded finding dispositions, or the session log's "None — work completed". Account for any conditional loop from Step 3's acted-on-recommendation check.
 
 ### 8. Backfill + mechanical verification
+
+**Compare initial and final hits.** Use `SEARCH_PHASE=initial` before the sweep and `SEARCH_PHASE=final` for final reruns. For each pair with the same cwd, argv, needle and mode, run `python3 "{VAULT}/.claude/scripts/park-search-compare.py" "$INITIAL_OUT" "$INITIAL_ERR" "$FINAL_OUT" "$FINAL_ERR"`. Exit 0 establishes equal complete records in any order, duplicates included, for the mechanical part of the no-seat sweep. Exit 1 lists removals and additions for triage against the raw receipts and dispositions, including own writes. Treat any other result as inconclusive. Recover evidence or repeat the affected search and triage in full before discharge. Receipt presence alone never proves equality. Keep the controls and seat rules below.
 
 **Finalise Step 6 first.** Recompute the complete enumeration after Steps 4c, 5–7 using Step 4b's class checks and resolve-or-report-the-blocker rule. On the initial finalisation:
 

@@ -179,6 +179,41 @@ class TargetedCompletionTests(unittest.TestCase):
         self.build()
         return self.log.read_bytes()
 
+    def test_fenced_entry_edits_require_rebuild_but_other_writers_can_continue(self):
+        example = (b"```markdown\n## Session 8 - example\n### Files Updated\n"
+                   b"- `decoy.md` - example\n```\nAfter example.")
+        self.log.write_bytes(self.log.read_bytes().replace(b"Retained a source.", example)
+                             .replace(b" - record\n", b" - record\n~~~\n- `hidden.md` - sample\n~~~\n"))
+        original = self.assigned_beside_other_entry("Session 1 Summary and Files rows")
+        self.assertIn(example, self.brief.read_bytes())
+        self.assertNotIn(b"OTHER wording.", self.brief.read_bytes())
+        for changed in (original.replace(b"decoy.md", b"changed.md"),
+                        original.replace(b"After example.", b"Revised."),
+                        original.replace(b" - record", b" - revised record"),
+                        original.replace(b"```\nAfter", b"``\nAfter"),
+                        original + b"\n## Session 01 - Duplicate\n"):
+            with self.subTest(change=changed):
+                self.log.write_bytes(changed)
+                rejected = self.record()
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                self.assertEqual(self.receipts(), [])
+        self.log.write_bytes(original.replace(b"OTHER wording.", b"Other writer revised.") +
+                             b"\n## Session 8 - Genuine\n~~~\n## Session 1 - example\n~~~\n")
+        accepted = self.record()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_pure_append_uses_only_structural_session_numbers(self):
+        original = self.targeted_second_session()
+        for tail in (b"\n```\n## Session 3 - example\n```\n",
+                     b"\n## Session 3 - New\n~~~\n## Session 2 - example\n"):
+            self.log.write_bytes(original + tail)
+            rejected = self.record()
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(self.receipts(), [])
+        self.log.write_bytes(original + b"\n## Session 3 - New\n~~~\n## Session 2 - example\n~~~\n")
+        accepted = self.record()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
     def test_targeted_log_tolerates_edits_inside_another_existing_entry(self):
         original = self.assigned_beside_other_entry("Session 1 Summary and Files rows")
         self.log.write_bytes(original.replace(b"OTHER wording.", b"OTHER wording, revised by its own writer.") +
@@ -587,6 +622,9 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(waited["parent_call_id"], "exec-1")
         self.assertEqual(waited["requested_sources"], [url])
         self.assertEqual(waited["support"], [passage])
+        receipt, = self.passage_receipts()
+        self.assertEqual(receipt["tool_record"]["call_id"], "wait-1")
+        self.assertEqual(receipt["tool_record"]["parent_call_id"], "exec-1")
         self.assertEqual(Path(waited["raw_path"]).read_bytes(), (encoded_lines[3] + "\r\n").encode("utf-8"))
         self.assertIn("A later supporting paragraph.", Path(waited["text_path"]).read_text())
         self.assertTrue(any(item["call_id"] == "read-1" for item in index["records"]))
@@ -710,6 +748,115 @@ class TargetedCompletionTests(unittest.TestCase):
         return [item for item in (json.loads(p.read_text()) for p in (self.root / "captures").glob("*.json"))
                 if item["kind"] == "evidence" and item["label"].startswith("passage from ")]
 
+    def read_results(self, *results, shared_line=False):
+        uses = [{"type": "tool_use", "id": ident, "name": "Read",
+                 "input": {"file_path": "/fixture/source.md"}} for ident, _, _ in results]
+        returns = [{"type": "tool_result", "tool_use_id": ident, "content": text, "is_error": failed}
+                   for ident, text, failed in results]
+        batches = [(uses, returns)] if shared_line else [([use], [result]) for use, result in zip(uses, returns)]
+        rows = []
+        for calls, outputs in batches:
+            rows.append({"type": "assistant", "message": {"content": calls}})
+            rows.append({"type": "user", "message": {"content": outputs}})
+        transcript = self.base / "reads.jsonl"
+        transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return transcript
+
+    def claim_read(self, transcript, passage, **fields):
+        claims = self.base / "claims.json"
+        claims.write_text(json.dumps([{"source": "/fixture/source.md", "passage": passage, **fields}]))
+        return self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+
+    def test_failed_read_retains_bytes_but_cannot_support_a_passage(self):
+        passage = "The answer is twelve."
+        transcript = self.read_results(("r1", passage, True))
+        for provenance in ("primary", "secondary", "unverified"):
+            rejected = self.claim_read(transcript, passage, call_id="r1", provenance=provenance)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("no captured passage supports", rejected.stderr)
+        self.assertEqual(list((self.root / "captures").glob("evidence-*.json")), [])
+        entry, = json.loads((self.root / "tool-source-index.json").read_text())["records"]
+        self.assertTrue(entry["is_error"])
+        self.assertEqual(entry["support"], [])
+        self.assertFalse(entry.get("claimed"))
+        self.assertEqual(Path(entry["raw_path"]).read_bytes(), transcript.read_bytes().splitlines(True)[1])
+        self.assertEqual(Path(entry["text_path"]).read_text(), passage)
+
+    def test_only_successful_retry_supports_the_same_passage(self):
+        passage = "The error margin is twelve."
+        transcript = self.read_results(("r1", passage, True), ("r2", passage, False))
+        accepted = self.claim_read(transcript, passage)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        receipt, = self.passage_receipts()
+        self.assertEqual(receipt["tool_record"]["call_id"], "r2")
+        self.assertFalse(receipt["tool_record"]["is_error"])
+        self.assertEqual(receipt["passage"], passage)
+        rejected = self.claim_read(transcript, passage, call_id="r1")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(self.passage_receipts(), [receipt])
+
+    def test_native_failed_returns_do_not_support_passages(self):
+        passage = "The answer is twelve."
+        transcript = self.base / "native.jsonl"
+        rows = []
+        for kind, flag in (("function_call", "is_error"), ("custom_tool_call", "isError")):
+            rows.extend([{"type": kind, "call_id": kind, "name": "Read",
+                          "input": {"file_path": "/fixture/source.md"}},
+                         {"type": kind + "_output", "call_id": kind, flag: True, "output": passage}])
+        transcript.write_text("".join(json.dumps({"type": "response_item", "payload": row}) + "\n"
+                                      for row in rows))
+        for call in ("function_call", "custom_tool_call"):
+            rejected = self.claim_read(transcript, passage, call_id=call)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("no captured passage supports", rejected.stderr)
+        self.assertEqual(list((self.root / "captures").glob("evidence-*.json")), [])
+
+    def test_legacy_results_on_one_line_are_rechecked_by_call_without_rewriting_receipts(self):
+        passage = "The answer is twelve."
+        transcript = self.read_results(("r1", passage, True), ("r2", passage, False), shared_line=True)
+        indexed = self.run_review("capture-tools", "--transcript", str(transcript))
+        self.assertEqual(indexed.returncode, 0, indexed.stderr)
+        path = self.root / "tool-source-index.json"
+        index = json.loads(path.read_text())
+        failed, retry = index["records"]
+        self.assertEqual(failed["raw_path"], retry["raw_path"])
+        for row in index["records"]:
+            row.pop("is_error", None)
+        # Simulate a pre-fix acceptance. Only the retained raw line knows which call failed.
+        source = "/fixture/source.md"
+        failed.update(support=[passage], claimed=[[source, "primary", passage]])
+        path.write_text(json.dumps(index))
+        old = self.root / "captures/evidence-old.json"
+        old.write_text(json.dumps({"kind": "evidence", "run_generation": self.root.name,
+            "label": "passage from Read call r1", "text": passage, "passage": passage,
+            "source": source, "provenance": "primary", "tool_record": failed}))
+        original = old.read_bytes()
+        original_index = path.read_bytes()
+        transcript.write_text("")
+        rejected = self.claim_read(transcript, passage, call_id="r1")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("no captured passage supports", rejected.stderr)
+        self.assertEqual(list(old.parent.glob("evidence-*.json")), [old])
+        self.assertEqual(path.read_bytes(), original_index)
+        classified = self.run_review("classify", "--vault", str(self.vault), "--path", str(self.target),
+                                     "--semantic", "--targeted", "--inspection-target", "session delta",
+                                     "--dependency", source)
+        self.assertEqual(classified.returncode, 0, classified.stderr)
+        self.build()
+        manifest = self.root / "review-brief-manifest.json"
+        self.assertIn(source, json.loads(manifest.read_text())["dependency_coverage"]["missing"])
+        accepted = self.claim_read(transcript, passage)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        new, = [p for p in old.parent.glob("evidence-*.json") if p != old]
+        self.assertEqual(json.loads(new.read_text())["tool_record"]["call_id"], "r2")
+        self.build()
+        self.assertIn(source, json.loads(manifest.read_text())["dependency_coverage"]["covered"])
+        records, evidence = self.brief.read_text().split("## Out-of-band evidence", 1)
+        self.assertIn("call r1", records.split("## Retained records", 1)[1])
+        self.assertNotIn("call r1", evidence)
+        self.assertIn("call r2", evidence)
+        self.assertEqual(old.read_bytes(), original)
+
     def test_tool_claim_binds_to_the_call_that_returned_the_passage(self):
         url = "https://example.invalid/listing"
         first, second = "tool 2.4 installed on the first host", "tool 2.4 installed on the second host"
@@ -753,6 +900,150 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertIn('"ref_id"', receipt["text"])
         self.assertTrue(receipt["text"].endswith(first))
         self.assertEqual(receipt["tool_record"]["call_id"], "open-a")
+
+    def identity_claim(self, events, source="/fixture/two", **fields):
+        transcript = self.base / "identity.jsonl"
+        transcript.write_text("".join(json.dumps(row) + "\n" for row in events))
+        claims = self.base / "claims.json"
+        claims.write_text(json.dumps([{"source": source, "passage": "Blue spruce.", **fields}]))
+        return self.run_review("capture-tools", "--transcript", str(transcript), "--claims-file", str(claims))
+
+    @staticmethod
+    def read_call(ident, path="/fixture/two"):
+        return {"type": "function_call", "call_id": ident, "name": "Read",
+                "arguments": json.dumps({"file_path": path})}
+
+    @staticmethod
+    def returned(ident, output="Blue spruce."):
+        return {"type": "function_call_output", "call_id": ident, "output": output}
+
+    def test_identity_conflict_retains_raw_and_allows_new_retry(self):
+        rows = [self.read_call("r", "/fixture/one"), self.read_call("r"), self.returned("r")]
+        for fields in ({}, {"call_id": "r"}, {"provenance": "secondary"}):
+            rejected = self.identity_claim(rows, **fields)
+            self.assertIn("no captured passage supports", rejected.stderr)
+        self.assertEqual(self.passage_receipts(), [])
+        index = json.loads((self.root / "tool-source-index.json").read_text())
+        entry, = index["records"]
+        self.assertEqual(entry["identity"], "conflict")
+        self.assertEqual(entry["support"], [])
+        self.assertFalse(entry.get("claimed"))
+        self.assertEqual(Path(entry["raw_path"]).read_text(), json.dumps(rows[-1]) + "\n")
+        self.assertEqual(Path(entry["text_path"]).read_text(), "Blue spruce.")
+        self.build()
+        self.assertNotIn("Blue spruce.", self.brief.read_text())
+        retry = rows + [self.read_call("new"), self.returned("new")]
+        accepted = self.identity_claim(retry)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertNotEqual(self.identity_claim(retry, call_id="r").returncode, 0)
+        receipt, = self.passage_receipts()
+        self.assertEqual(receipt["tool_record"]["call_id"], "new")
+
+    def test_identity_missing_or_invalid_is_not_an_implicit_selector(self):
+        for ident in (None, "", "  ", 0, True):
+            rows = [self.read_call(ident), self.returned(ident)]
+            self.assertNotEqual(self.identity_claim(rows).returncode, 0)
+        omitted = [self.read_call("x"), self.returned("x")]
+        for event in omitted:
+            del event["call_id"]
+        self.assertNotEqual(self.identity_claim(omitted).returncode, 0)
+        self.assertNotEqual(self.identity_claim([self.returned("orphan", {"file_path": "/fixture/two",
+            "text": "Blue spruce."})], provenance="secondary", call_id="orphan").returncode, 0)
+        for ident in (None, "", "  ", 0, True):
+            self.assertNotEqual(self.identity_claim(
+                [self.read_call("good"), self.returned("good")], call_id=ident).returncode, 0)
+        self.assertEqual(self.passage_receipts(), [])
+
+    def test_identity_nested_conflict_and_distinct_calls(self):
+        def use(ident, path):
+            return {"type": "tool_use", "name": "Read", "id": ident, "input": {"file_path": path}}
+        def batch(first, second):
+            return [{"type": "assistant", "message": {"content": [
+                        use(first, "/fixture/one"), use(second, "/fixture/two")]}},
+                    {"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": first, "content": "Blue spruce."}]}}]
+        self.assertNotEqual(self.identity_claim(batch("r", "r"), call_id="r").returncode, 0)
+        self.assertNotEqual(self.identity_claim(batch("a", "b")).returncode, 0)
+        accepted = self.identity_claim(batch("a", "b"), source="/fixture/one")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        receipt, = self.passage_receipts()
+        self.assertEqual(receipt["tool_record"]["call_id"], "a")
+
+    def test_identity_replay_then_late_conflict_retires_old_evidence(self):
+        call = self.read_call("r")
+        rows = [call, call, self.returned("r")]
+        for _ in range(2):
+            accepted = self.identity_claim(rows)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        receipt, = self.passage_receipts()
+        self.build()
+        self.assertIn("Blue spruce.", self.brief.read_text().split("## Out-of-band evidence")[1])
+        # A later import can invalidate an earlier binding even with no new output.
+        rejected = self.identity_claim([self.read_call("r", "/fixture/one")], call_id="r")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertNotEqual(self.identity_claim(rows).returncode, 0)
+        self.assertEqual(self.passage_receipts(), [receipt])
+        entry, = json.loads((self.root / "tool-source-index.json").read_text())["records"]
+        self.assertFalse(entry["support"])
+        self.assertFalse(entry.get("claimed"))
+        self.build()
+        retained, evidence = self.brief.read_text().split("## Out-of-band evidence")
+        self.assertIn("Blue spruce.", retained.split("## Retained records")[1])
+        self.assertNotIn("Blue spruce.", evidence)
+
+    def test_identity_legacy_index_cannot_reestablish_uniqueness(self):
+        rows = [self.read_call("old"), self.returned("old")]
+        self.assertEqual(self.identity_claim(rows).returncode, 0)
+        path = self.root / "tool-source-index.json"
+        record, = json.loads(path.read_text())["records"]
+        del record["identity"]
+        path.write_text(json.dumps({"schema": 1, "records": [record]}))
+        old, = (self.root / "captures").glob("evidence-*.json")
+        receipt = json.loads(old.read_text())
+        receipt["tool_record"] = record
+        old.write_text(json.dumps(receipt))
+        self.build()
+        self.assertNotIn("Blue spruce.", self.brief.read_text().split("## Out-of-band evidence")[1])
+        for events in ([], rows):
+            self.assertNotEqual(self.identity_claim(events, call_id="old").returncode, 0)
+        retry = self.identity_claim([self.read_call("new"), self.returned("new")])
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.build()
+        evidence = self.brief.read_text().split("## Out-of-band evidence")[1]
+        self.assertIn("call new", evidence)
+        self.assertNotIn("call old", evidence)
+        self.assertEqual(json.loads(old.read_text()), receipt)
+
+    def test_identity_wait_requires_unique_cell_and_parent(self):
+        running = "Script running with cell ID cell-1"
+        wait = {"type": "function_call", "name": "functions.wait", "call_id": "wait",
+                "arguments": json.dumps({"cell_id": "cell-1"})}
+        parent = [self.read_call("parent"), self.returned("parent", running)]
+        other = [self.read_call("other", "/fixture/one"), self.returned("other", running)]
+        rows = parent + [wait, self.returned("wait")]
+        for ident in ("parent", "wait"):
+            accepted = self.identity_claim(rows, call_id=ident)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        receipt, = self.passage_receipts()
+        self.assertEqual(receipt["tool_record"]["parent_call_id"], "parent")
+        self.assertEqual(receipt["tool_record"]["call_id"], "wait")
+        for fields in ({}, {"call_id": "parent"}, {"call_id": "wait"}):
+            self.assertNotEqual(self.identity_claim(other + rows, **fields).returncode, 0)
+        self.build()
+        self.assertNotIn("Blue spruce.", self.brief.read_text().split("## Out-of-band evidence")[1])
+
+    def test_identity_wait_rejects_conflicting_initiator_or_wait_input(self):
+        for number, bad_id in enumerate(("parent", "wait")):
+            cell = f"cell-{number}"
+            parent = f"parent-{number}"
+            wait = f"wait-{number}"
+            rows = [self.read_call(parent), self.returned(parent, f"Script running with cell ID {cell}"),
+                    {"type": "function_call", "name": "functions.wait", "call_id": wait,
+                     "arguments": json.dumps({"cell_id": cell})}, self.returned(wait),
+                    self.read_call(f"{bad_id}-{number}", "/fixture/one")]
+            self.assertNotEqual(self.identity_claim(rows, call_id=parent).returncode, 0)
+        self.assertEqual(self.passage_receipts(), [])
 
     def test_aliases_share_physical_classification_and_conflicts_fail(self):
         alias = self.vault / "source-alias.txt"

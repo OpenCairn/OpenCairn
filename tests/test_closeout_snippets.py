@@ -175,6 +175,63 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertIn('Foreign work', Path(final['BLOCK']).read_text())
                 self.assertNotIn('Own work', Path(final['BLOCK']).read_text())
 
+    def test_fenced_headings_and_rows_are_literal_in_extraction_and_verification(self):
+        for source in CLOSEOUTS:
+            for fence, newline in [('```', '\n'), ('~~~~', '\r\n')]:
+                with self.subTest(source=source, fence=fence), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    vault = root/'vault'
+                    vault.mkdir()
+                    log = vault/'day.md'
+                    (vault/'real.md').write_text('edited\n')
+                    first = ('## Session 1 - Assigned\n### Summary\nQuoted\n'
+                             f'  {fence}markdown\n```text\n## Session 8 - example\n'
+                             '### Files Updated\n- `decoy.md` - example\n## Session 1 - example\n'
+                             f'   {fence}{fence[0]}\t\nStill here.\n'
+                             '### Files Created\nNone\n### Files Updated\n'
+                             '~~~~\n~~~\n- `hidden.md` - sample\n### Pickup Context\n~~~~\n'
+                             '- `real.md` - edit\n### Pickup Context\n**Project:** None\n')
+                    second = '## Session 2 - Later\n### Files Updated\n- `other.md` - other'
+                    script = recipe(source, 'SESSION EXTRACT')
+                    for name in ('real.md', 'revised.md'):
+                        entry = first.replace('real.md', name).replace('\n', newline).encode()
+                        log.write_bytes(entry + second.replace('\n', newline).encode())
+                        result = run_bash(script, root, SESSION_LOG=str(log), N='1')
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        out = dict(line.split('=', 1) for line in result.stdout.splitlines())
+                        self.assertEqual(Path(out['SESSION_BLOCK']).read_bytes(), entry)
+                        self.assertEqual(Path(out['SESSION_PATHS']).read_text(), name + '\n')
+                        if name == 'real.md':
+                            verify = subprocess.run([str(ROOT/'.claude/scripts/park-verify.sh'),
+                                                     str(vault), str(log), '1', '--touched', name],
+                                                    text=True, capture_output=True, timeout=60)
+                            self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+                            self.assertIn('RESULT: PASS', verify.stdout)
+                    absent = run_bash(script, root, SESSION_LOG=str(log), N='8')
+                    self.assertNotEqual(absent.returncode, 0)
+                    self.assertIn('absent or duplicated', absent.stderr)
+
+    def test_broken_fence_rerun_clears_both_outputs(self):
+        for source in CLOSEOUTS:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                log = root/'day.md'
+                script = recipe(source, 'SESSION EXTRACT')
+                good = '## Session 1 - A\n### Files Updated\n- `real.md` - edit\n'
+                for broken in ('````markdown\n```', '~~~\n```', '```md`\n```', '~~~\n~~~ trailing'):
+                    log.write_text(good)
+                    result = run_bash(script, root, SESSION_LOG=str(log), N='1')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split('=', 1) for line in result.stdout.splitlines())
+                    self.assertEqual(sorted(outputs), ['SESSION_BLOCK', 'SESSION_PATHS'])
+                    self.assertTrue(all(Path(path).is_file() for path in outputs.values()))
+                    log.write_text(good + broken + '\n## Session 2 - Later\n')
+                    failed = run_bash(script, root, SESSION_LOG=str(log), N='1')
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn('fence', failed.stderr)
+                    for path in outputs.values():
+                        self.assertFalse(Path(path).exists())
+
     def test_session_extraction_skips_none_placeholder_rows(self):
         suffix = '\nprintf "PATHS=%s\\n" "$SESSION_PATHS"'
         for source in CLOSEOUTS:
@@ -386,7 +443,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('exit_status: 0', result.stdout)
                 self.assertEqual(out.read_text(),
-                                 './04 Areas/note.md:1:a long line naming the subject phrase in full\n')
+                                 './04 Areas/note.md\x001:a long line naming the subject phrase in full\n')
                 self.assertIn('records: 1\n', result.stdout)
 
     def test_live_search_excludes_media_by_extension_in_any_case(self):
@@ -419,7 +476,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                     return result.stdout, sorted(out.read_text().splitlines())
 
                 printed, hits = search('subject phrase', 'text')
-                self.assertEqual(hits, ['./04 Areas/note.md:1:subject phrase', './04 Areas/report.pdf:1:subject phrase'])
+                self.assertEqual(hits, ['./04 Areas/note.md\x001:subject phrase', './04 Areas/report.pdf\x001:subject phrase'])
                 self.assertIn('exit_status: 0', printed)
                 printed, hits = search('media-only marker', 'media')
                 self.assertEqual(hits, [])
@@ -427,7 +484,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertIn('records: 0\n', printed)
                 printed, hits = search('extension probe', 'probe')
                 kept = [f'kept.{ext}' for ext in SEARCHED_EXTENSIONS] + [f'ALSO.{ext.upper()}' for ext in SEARCHED_EXTENSIONS]
-                self.assertEqual(hits, sorted(f'./04 Areas/{name}:1:extension probe' for name in (*kept, 'png')))
+                self.assertEqual(hits, sorted(f'./04 Areas/{name}\x001:extension probe' for name in (*kept, 'png')))
                 # Negative conclusions stay scoped: the boundary text names the extension rule.
                 boundary = re.search(r'^\*\*Search boundary:\*\*.*$', source.read_text(encoding='utf-8'), re.M).group(0)
                 self.assertIn('by extension in any letter case', boundary)
@@ -452,7 +509,13 @@ class CloseoutSnippetTests(unittest.TestCase):
                 result = run_bash(recipe(source, 'LIVE SEARCH'), root, NEEDLE=needle, MATCH_MODE=mode,
                                   RAW_OUT=str(receipts/f'{tag}.out'), RAW_ERR=str(receipts/f'{tag}.err'), **phase)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                return (receipts/f'{tag}.out.receipt').read_text()
+                side = (receipts/f'{tag}.out.receipt').read_text()
+                for stream, suffix in [('stdout', 'out'), ('stderr', 'err')]:
+                    raw = (receipts/f'{tag}.{suffix}').read_bytes()
+                    self.assertIn(f'{stream}_sha256: {hashlib.sha256(raw).hexdigest()}\n', side)
+                self.assertRegex(side, r'scope_sha256: [0-9a-f]{64}\n')
+                return ''.join(line for line in side.splitlines(keepends=True)
+                               if line.startswith(('phase:', 'match_mode:', 'exit_status:', 'needle:')))
 
             def verifier():
                 result = subprocess.run([str(ROOT/'.claude/scripts/park-verify.sh'), str(vault), str(log), '1',
@@ -594,7 +657,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                 primary = run_bash(recipe(source, 'LIVE SEARCH'), root, NEEDLE='subject phrase',
                                    MATCH_MODE='phrase', RAW_OUT=str(out), RAW_ERR=str(err))
                 self.assertEqual(primary.returncode, 0, primary.stderr)
-                self.assertEqual(out.read_text(), './small.py:1:subject phrase\n')
+                self.assertEqual(out.read_text(), './small.py\x001:subject phrase\n')
                 supplemental_out, supplemental_err = root/'supplemental.out', root/'supplemental.err'
                 command = ['rg', '--hidden', '--no-ignore', '-n', '-F', '-i', '--', 'subject phrase', str(large)]
                 supplemental = subprocess.run(command, cwd=vault, text=True, capture_output=True, timeout=20)
@@ -603,7 +666,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertIn('subject phrase', supplemental_out.read_text())
                 self.assertEqual(len(supplemental_out.read_text().splitlines()), 1)
                 # The additional raw streams stay separate from the required default receipt.
-                self.assertEqual(out.read_text(), './small.py:1:subject phrase\n')
+                self.assertEqual(out.read_text(), './small.py\x001:subject phrase\n')
                 self.assertEqual(supplemental_err.read_bytes(), b'')
 
     def collapse_counts(self, source, body, sessions=''):
@@ -823,6 +886,90 @@ class CloseoutSnippetTests(unittest.TestCase):
                     self.assertIn('ERROR: ambiguous', result.stderr)
                     self.assertEqual(result.stdout, '')
 
+    def test_durable_parent_search_checks_only_candidate_hubs(self):
+        for source in CLOSEOUTS:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                quality = source.read_text(encoding='utf-8').split('\n## Quality inspection\n')[1].split('\n## ')[0]
+                rule = next(line for line in quality.splitlines() if 'A durable new doc' in line)
+                commands = re.findall(r'`(rg [^`]+)`', rule)
+                self.assertEqual(len(commands), 1)
+                self.assertIn('explicit exclusion', rule)
+                self.assertIn('Before ruling out a parent', rule)
+                self.assertRegex(rule, r'Inspect each hit.*ownership.*before proposing')
+                self.assertIn('Exit 1', rule)
+                self.assertIn('incomplete', rule)
+
+                area = Path('04 Areas/Workshop')
+                folder = area/'Guides'
+                index, other = area/'_index.md', area/'Workshop map.md'
+                (Path(tmp)/folder).mkdir(parents=True)
+                (Path(tmp)/folder/'New guide.md').write_text('# New guide\n')
+                (Path(tmp)/folder/'Setup.md').write_text('# Setup\n')
+                sibling = f'[[{folder}/Setup]]'
+                decoy = f'Example path: {folder}/'
+                (Path(tmp)/index).write_text(f'# Guides\n{sibling}\n[[{folder} old/Setup]]\n')
+                (Path(tmp)/other).write_text(f'# Examples\n{decoy}\n')
+                (Path(tmp)/area/'ordinary.md').write_text(sibling)
+
+                def search(destination, *hubs):
+                    return subprocess.run(['bash', '-c', 'folder=$1; shift; hubs=("$@"); ' + commands[0],
+                                          'search', destination, *hubs], cwd=tmp, input='', text=True,
+                                          capture_output=True, timeout=20)
+
+                single = search(folder, index)
+                self.assertEqual((single.returncode, single.stdout), (0, f'{index}:2:{sibling}\n'))
+                hits = search(folder, index, other)
+                self.assertEqual(hits.returncode, 0, hits.stderr)
+                self.assertCountEqual(hits.stdout.splitlines(), [f'{index}:2:{sibling}', f'{other}:2:{decoy}'])
+                miss = search(area/'Guide[s]', index, other)
+                self.assertEqual((miss.returncode, miss.stdout, miss.stderr), (1, '', ''))
+                error = search(folder, index, area/'missing.md')
+                self.assertEqual(error.returncode, 2)
+                self.assertIn('missing.md', error.stderr)
+                self.assertIn(sibling, error.stdout)
+
+    def test_durable_prose_candidates_on_authored_spans(self):
+        candidates = (
+            'support ends unless renewed.', 'route closes if delayed.', 'wait until confirmed.',
+            'Recovery path (UnTeStEd).', 'Escalate if unanswered.', 'Approval: pending.',
+            'Fallback not yet tested.', 'The exception wasn’t discussed.',
+            'Contingent on approval.', 'Awaiting sign-off.', 'It depends on consent.',
+            'Proceed regardless of the vote.', 'Reopen if no reply arrives.',
+            'Date to be confirmed.', 'Restore to be tested.', 'Not raised in the session.',
+            'Not discussed.', 'Not mentioned.', "It wasn't raised.", "It wasn't mentioned.",
+            'route closes if unanswered.',
+            # Review and keep these: a frozen quote and technical uses of "until".
+            '2026-01-14 — “Approval pending.”', 'Use the shell keyword `until`.', 'Read until EOF.',
+        )
+        stable = 'The archive stores signed copies.\nThe spending limit is fixed.\nUse untilDate if needed.\n'
+        for source in CLOSEOUTS:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                steps = [line for line in source.read_text(encoding='utf-8').splitlines()
+                         if line.startswith('**Before saving durable prose:**')]
+                self.assertEqual(len(steps), 1)
+                self.assertIn('over the authored spans', steps[0])
+                commands = re.findall(r'`(rg [^`]+)`', steps[0])
+                self.assertEqual(len(commands), 1)
+                argv = shlex.split(commands[0])
+                # Allow only the inline search with one positional pattern, never shell code or paths.
+                self.assertEqual(argv[:-1], ['rg', '--no-config', '-n', '-i'])
+                self.assertFalse(argv[-1].startswith('-'))
+                (Path(tmp)/'unrelated.md').write_text('Foreign approval pending.\n')
+
+                def scan(body, *paths):
+                    return subprocess.run([*argv, *paths], cwd=tmp, input=body, encoding='utf-8',
+                                          capture_output=True, timeout=20)
+
+                hits = scan('\n'.join(candidates) + '\n' + stable)
+                self.assertEqual(hits.returncode, 0, hits.stderr)
+                expected = [f'{n}:{line}' for n, line in enumerate(candidates, 1)]
+                self.assertCountEqual(hits.stdout.splitlines(), expected)
+                empty = scan(stable)
+                self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (1, '', ''))
+                missing = scan('', '--', 'missing.md')
+                self.assertEqual(missing.returncode, 2)
+                self.assertIn('missing.md', missing.stderr)
+
     def test_durability_scan_has_distinct_candidate_and_empty_observations(self):
         for source in CLOSEOUTS:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
@@ -837,7 +984,53 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertEqual(negative.returncode, 0, negative.stderr)
                 self.assertIn('Durability scan: 1', negative.stdout)
                 failed = run_bash(recipe(source, 'DURABILITY SCAN'), root, SCAN_INPUT=str(root/'missing'))
-                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(failed.returncode, 2)
+                self.assertIn('missing', failed.stderr)
+                self.assertNotIn('Durability scan:', failed.stdout)
+
+    def test_durability_scan_at_edit_boundaries(self):
+        for source in CLOSEOUTS:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                span = root/'final span.md'
+                scan = recipe(source, 'DURABILITY SCAN')
+
+                def check(text, *hits):
+                    with self.subTest(span=text):
+                        span.write_text(text, encoding='utf-8')
+                        result = run_bash(scan, root, SCAN_INPUT=str(span))
+                        self.assertEqual((result.returncode, result.stderr), (0, ''))
+                        *lines, status = result.stdout.splitlines()
+                        self.assertEqual(lines, list(hits))
+                        self.assertTrue(status.startswith(f'Durability scan: {0 if hits else 1} '), status)
+
+                # Caller retains one surviving unit on each available side of the edit.
+                rows = ['| Old | Tomorrow |', '| A | Same assertion |', '| B | Signed |',
+                        '| C | Same assertion |', '| D | The latter. |']
+                rows[2] = '| B | Encrypted |'
+                check(rows[2])
+                check('\n'.join(rows[1:4]), '1:| A | Same assertion |', '3:| C | Same assertion |')
+                del rows[2]
+                check('\n'.join(rows[1:3]), '1:| A | Same assertion |', '2:| C | Same assertion |')
+
+                # Insert inside a paragraph. Keep sentence boundaries even on a single line.
+                paragraph = 'Tomorrow. The primary moved east. The backup went the other way. Yesterday.'
+                insertion = 'The mirror stayed put.'
+                final = paragraph.replace('The backup', insertion + ' The backup')
+                check(insertion)
+                check(final[final.index('The primary'):final.index(' Yesterday')],
+                      '1:The primary moved east. The mirror stayed put. The backup went the other way.')
+
+                check('Choose local.\nThe latter.', '2:The latter.')  # start of file
+                check('The latter.\nEnd of list.', '1:The latter.')  # end of file
+                check('Use the same cable.\nExport signed.\nChoose the same size.')
+                check('Friday 12 June 2026.\nUse the same format.')
+                check('SAME  assertion.\nThe backup went the other way.',
+                      '1:SAME  assertion.', '2:The backup went the other way.')
+                check('Archive label changed.\n> “The backup went the other way.”',
+                      '2:> “The backup went the other way.”')  # triage and preserve
+                check('All three items.\nTomorrow.\nFriday at noon.\nSee line 7.',
+                      '1:All three items.', '2:Tomorrow.', '3:Friday at noon.', '4:See line 7.')
 
     def test_completion_retention_copies_verified_bytes_and_refuses_collision(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -934,6 +1127,119 @@ class CloseoutSnippetTests(unittest.TestCase):
                 candidate = run_bash(recipe(source, 'COMPLETION LOOKUP'), root, **env)
                 self.assertIn('LEGACY_CANDIDATE\t', candidate.stdout)
                 self.assertNotIn('ACCEPTED\t', candidate.stdout)
+
+
+class SearchComparisonTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.note = self.root/'vault/a:12:b'
+        self.note.parent.mkdir()
+        self.note.write_bytes(b'Cable:3:old\r\nCable:4:stay\n')
+        self.script = recipe(PARKS[0], 'LIVE SEARCH')
+        self.assertEqual(self.script, recipe(PARKS[1], 'LIVE SEARCH'))
+
+    def search(self, tag, phase='final', needle='Cable', mode='fixed', root=None, script=None):
+        out, err = self.root/f'{tag}.out', self.root/f'{tag}.err'
+        result = run_bash(script or self.script, root or self.root, NEEDLE=needle, MATCH_MODE=mode,
+                          RAW_OUT=str(out), RAW_ERR=str(err), SEARCH_PHASE=phase)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return out, err, Path(str(out) + '.receipt')
+
+    def compare(self, before, after, expected):
+        snapshot = {p: p.read_bytes() for p in (*before, *after) if p.exists()}
+        result = subprocess.run([sys.executable, str(ROOT/'.claude/scripts/park-search-compare.py'),
+                                 *before[:2], *after[:2]], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        if expected == 2:
+            self.assertIn('inconclusive', result.stderr)
+            self.assertEqual(result.stdout, '')
+        self.assertEqual(snapshot, {p: p.read_bytes() for p in (*before, *after) if p.exists()})
+        return result.stdout
+
+    def test_order_duplicates_and_framing(self):
+        initial = self.search('initial', 'initial')
+        with initial[0].open('rb') as stream:
+            a, b = stream
+        self.assertEqual(a, b'./a:12:b\x001:Cable:3:old\r\n')
+
+        def fixture(tag, data, phase=b'final'):
+            # Separate synthetic captures for orders, duplicates and malformed bytes.
+            out, err, side = (self.root/(tag + suffix) for suffix in ('.out', '.err', '.out.receipt'))
+            out.write_bytes(data)
+            err.write_bytes(b'')
+            header = initial[2].read_bytes().replace(b'phase: initial', b'phase: ' + phase)
+            header = re.sub(rb'stdout_sha256: \w+', b'stdout_sha256: ' + hashlib.sha256(data).hexdigest().encode(), header)
+            side.write_bytes(header.replace(b'records: 2', b'records: %d' % data.count(b'\n')))
+            return out, err, side
+
+        self.assertIn('equal: 2', self.compare(initial, fixture('reverse', b + a), 0))
+        extra = fixture('duplicate', a + b + a, b'initial')
+        self.assertIn("removed 1x b'./a:12:b':1", self.compare(extra, self.search('single'), 1))
+        for i, data in enumerate((a[:-1], a.replace(b'\0', b':'), b'', b'binary file matches\n')):
+            self.compare(initial, fixture(f'bad{i}', data), 2)
+
+    def test_edits_and_ambiguous_paths(self):
+        initial = self.search('initial', 'initial')
+        self.note.write_bytes(b'Cable:3:old\nCable:4:stay\n')
+        change = self.compare(initial, self.search('removed-cr'), 1)
+        self.assertIn(r"removed 1x b'./a:12:b':1 b'Cable:3:old\r'", change)
+        self.assertIn("added 1x b'./a:12:b':1 b'Cable:3:old'", change)
+        original = self.search('before-move', 'initial')
+        other = self.note.rename(self.note.with_name('other'))
+        self.compare(original, self.search('renamed'), 1)
+        prefix = b'Cable' + b'x' * 1_000_000
+        other.write_bytes(prefix + b'A\n')
+        long_hit = self.search('long', 'initial')
+        other.write_bytes(prefix + b'B\n')
+        result = self.compare(long_hit, self.search('late'), 1)
+        self.assertIn('sha256=', result)
+        self.assertLess(len(result), 1024)
+        other.rename(other.with_name('line\nbreak'))
+        self.compare(initial, self.search('lf'), 2)
+
+    def test_no_match_and_parameters(self):
+        initial = self.search('initial', 'initial', needle='absent')
+        final = self.search('final', needle='absent')
+        for out, err, side in (initial, final):
+            self.assertEqual((out.read_bytes(), err.read_bytes()), (b'', b''))
+            self.assertIn(b'exit_status: 1\n', side.read_bytes())
+        self.assertIn('equal: 0', self.compare(initial, final, 0))
+        self.compare(initial, self.search('case', needle='Absent'), 2)
+        self.compare(initial, self.search('mode', needle='absent', mode='phrase'), 2)
+        self.compare(initial, self.search('scope', needle='absent', script=self.script.replace('2M)', '1M)')), 2)
+        other = self.root/'other'
+        (other/'vault').mkdir(parents=True)
+        self.compare(initial, self.search('cwd', needle='absent', root=other), 2)
+        self.compare(initial, initial, 2)
+        self.compare(initial, (final[0], initial[1], final[2]), 2)
+
+    def test_incomplete_or_failed_evidence(self):
+        initial = self.search('initial', 'initial')
+        for i in range(3):
+            missing = self.search(f'missing{i}')
+            missing[i].unlink()
+            self.compare(initial, missing, 2)
+        for tag, index, damage in (
+                ('truncated', 0, lambda data: data.split(b'\n')[0] + b'\n'),
+                ('tampered', 0, lambda data: data.replace(b'old', b'new')),
+                ('stderr', 1, lambda data: b'error\n'),
+                ('failed', 2, lambda data: data.replace(b'exit_status: 0', b'exit_status: 2')),
+                ('false-miss', 2, lambda data: data.replace(b'exit_status: 0', b'exit_status: 1')),
+                ('bad-count', 2, lambda data: data.replace(b'records: 2', b'records: 1')),
+                ('partial', 2, lambda data: data[:-1])):
+            with self.subTest(tag=tag):
+                final = self.search(tag)
+                file = final[index]
+                file.write_bytes(damage(file.read_bytes()))
+                self.compare(initial, final, 2)
+        occupied = self.root/'fresh.out.receipt'
+        occupied.write_bytes(b'original')
+        result = run_bash(self.script, self.root, NEEDLE='Cable', MATCH_MODE='fixed',
+                          RAW_OUT=str(self.root/'fresh.out'), RAW_ERR=str(self.root/'fresh.err'))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(occupied.read_bytes(), b'original')
 
 
 if __name__ == '__main__':
