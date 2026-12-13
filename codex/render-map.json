@@ -142,8 +142,8 @@
     "park": {
       "source": ".claude/commands/park.md",
       "render": "codex/skills/park/SKILL.md",
-      "source_sha256": "ec61a6a245fb92edf8fe7bddcf9d0e8f77856f3808b170a5ada96688c13334cd",
-      "render_sha256": "dec88cc32c32490f78aaaa95927f5e2534322b963d70e72b3a99686dcb0bec75"
+      "source_sha256": "38303aad69c0d215ad0c225efd8eac8867b34d62551ec31dd1b361429c7785e5",
+      "render_sha256": "7e031f52e0df7ef52bee82a4bd491adce6059f6c8cac0f236ee08ec52dbbdf24"
     },
     "pickup": {
       "source": ".claude/commands/pickup.md",
@@ -262,8 +262,8 @@
     "weekly-hygiene": {
       "source": ".claude/commands/weekly-hygiene.md",
       "render": "codex/skills/weekly-hygiene/SKILL.md",
-      "source_sha256": "a8875a9ef7e2f45d26ced7db0f63421490ff96cb12ccd4e363223b838d75be05",
-      "render_sha256": "5082bf66c55b09181e63c2aad27a8657d50d6ee47399e7817e04c9057fa40a5a"
+      "source_sha256": "47d3bfd6a6aef9ba9094d00d96400bcd1df526e15efd9196803e97686c138288",
+      "render_sha256": "7a8ba764d139f8809908fed48f24f01659d4aa70b6532db886408b19bd83d378"
     },
     "weekly-review": {
       "source": ".claude/commands/weekly-review.md",

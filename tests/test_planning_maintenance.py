@@ -31,21 +31,27 @@ class PlanningMaintenanceTests(unittest.TestCase):
                               capture_output=True, text=True, env=self.env, timeout=15)
 
     def test_hub_age_uses_only_frontmatter_and_reports_check_failures(self):
+        script = Path('.claude/scripts/hub-review.py')
+        (self.vault / script.parent).mkdir(parents=True)
+        (self.vault / script).write_bytes((ROOT / script).read_bytes())
+        policy = self.vault / '07 System/Vault Organisation Principles.md'
+        policy.parent.mkdir()
+        policy.write_text('**Active project cap: 5**\n**Hub review window: 14**\n')
         for tree in TREES:
             with self.subTest(tree=tree):
                 code = recipe(tree / ('weekly-hygiene.md' if tree.name == 'commands'
-                                      else 'weekly-hygiene/SKILL.md'), 'Hub review age:')
-                code = code.replace('W=<resolved window>; today=$(date +%F)',
-                                    'W=14; today=2001-02-02')
+                                      else 'weekly-hygiene/SKILL.md'), 'Active project cap and hub review age:')
+                code = code.strip() + ' --today 2001-02-02'
                 hub = self.vault / '03 Projects/Fixture.md'
                 hub.write_text('# Fixture\nlast_reviewed: 2001-02-01\n')
                 absent = self.run_recipe(code)
-                self.assertEqual(absent.returncode, 0, absent.stderr)
+                self.assertEqual(absent.returncode, 1, absent.stderr)
                 self.assertIn('Fixture: never reviewed — FLAG', absent.stdout)
                 reports = self.vault / '06 Archive/OpenCairn/Hygiene Reports'
                 reports.mkdir(parents=True, exist_ok=True)
                 (reports / '2001-W05.md').write_text('- Old Fixture: never reviewed — FLAG\n')
                 other = self.run_recipe(code)
+                self.assertEqual(other.returncode, 1, other.stderr)
                 self.assertIn('Fixture: never reviewed — FLAG', other.stdout, 'another hub ending in the name')
                 (reports / '2001-W05.md').write_text('- Fixture: never reviewed — FLAG\n')
                 again = self.run_recipe(code)
@@ -60,7 +66,7 @@ class PlanningMaintenanceTests(unittest.TestCase):
                 self.assertNotIn('never reviewed', present.stdout)
                 hub.write_text('---\nlast_reviewed: not-a-date\n---\n')
                 bad = self.run_recipe(code)
-                self.assertNotEqual(bad.returncode, 0)
+                self.assertEqual(bad.returncode, 2, bad.stderr)
                 self.assertIn('CHECK FAILED', bad.stdout + bad.stderr)
                 self.assertNotIn('never reviewed', bad.stdout)
 

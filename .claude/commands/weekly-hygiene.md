@@ -39,57 +39,14 @@ You are running a vault hygiene pass. This is purely mechanical/structural maint
    **Gather:**
    - List root docs: `ls "{VAULT}/03 Projects/"*.md`
    - For each root doc, check for `bucket:` in the frontmatter — list violations. Do not flag missing `## Current Objective` or `## Next Actions` headings.
-   - Root-doc count (excluding `Cold/` and `Backlog/`): flag if it exceeds the **active project cap** (resolve it first: `rg -F '**Active project cap:'` over `{VAULT}/07 System/Vault Organisation Principles.md` → *Project Doc Format*, and state the value found. **`-F` is required** — the needle is literal. Exit 1, or a line yielding no number, means state `cap line unreadable — using default 5` and proceed on 5, so a failed read is never mistaken for a vault that states no cap. **Any other non-zero exit is a tool error, not an absent line** — report it and stop, rather than falling through to the default, which is the failure this branch exists to prevent)
-   - Staleness candidates: flag explicitly completed state or action sections with all tasks ticked. Missing conventional sections or inactivity alone do not establish a decision. Report priority-based pause/resume/abandon choices to review; only confirmed factual completion filing belongs here.
-   - Hub review age: each root doc may carry `last_reviewed: YYYY-MM-DD` in its frontmatter, written only when a person has read the hub and confirmed its current-state section. Resolve the **hub review window** the same way as the cap (`rg -F '**Hub review window:'` over the same file and section; unreadable → state `window line unreadable — using default 14` and proceed on 14). For each root doc print `<doc>: last_reviewed <date>, N days ago` or `<doc>: never reviewed`; flag a stamp older than the window. Flag a never-reviewed hub only the first time a hygiene report records it: later runs find its line in an earlier report and print `never reviewed (already reported) — not re-flagged`, so an unstamped hub is not re-routed every week. Copy these lines into the report verbatim; the next run reads them:
+   - Active project cap and hub review age: run the read-only check and copy its stdout and stderr into the report verbatim (the next run reads them):
 
      ```bash
-     W=<resolved window>; today=$(date +%F)
-     python3 - "$W" "$today" "{VAULT}/03 Projects" "{VAULT}/06 Archive/OpenCairn/Hygiene Reports" <<'PY_HUB_AGE'
-import datetime, pathlib, re, sys
-window, today, directory = int(sys.argv[1]), datetime.date.fromisoformat(sys.argv[2]), pathlib.Path(sys.argv[3])
-reports = pathlib.Path(sys.argv[4]) if len(sys.argv) > 4 else None
-seen = '\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in sorted(reports.glob('*.md'))) if reports and reports.is_dir() else ''
-if not directory.is_dir():
-    raise SystemExit('Hub review age: CHECK FAILED — projects directory unavailable')
-errors = 0
-files = sorted(directory.glob('*.md'))
-for path in files:
-    try:
-        lines = path.read_text(encoding='utf-8').splitlines()
-        front = []
-        if lines and lines[0] == '---':
-            end = lines.index('---', 1)
-            front = lines[1:end]
-        keys = [line for line in front if re.match(r'^last_reviewed:', line)]
-        if not keys:
-            if re.search(rf'(?m)^[\s>*|-]*{re.escape(path.stem)}: never reviewed', seen):
-                print(f'{path.stem}: never reviewed (already reported) — not re-flagged')
-            else:
-                print(f'{path.stem}: never reviewed — FLAG')
-            continue
-        if len(keys) != 1:
-            raise ValueError('duplicate last_reviewed key')
-        value = keys[0].split(':', 1)[1].strip()
-        parsed = re.fullmatch(r"(['\"]?)([0-9]{4}-[0-9]{2}-[0-9]{2})\1(?:[ \t]+#.*)?", value)
-        if not parsed:
-            raise ValueError('last_reviewed must be an ISO date')
-        value = parsed[2]
-        stamp = datetime.date.fromisoformat(value)
-        age = (today - stamp).days
-        if age < 0:
-            raise ValueError('last_reviewed is in the future')
-        verdict = 'FLAG' if age > window else 'ok'
-        print(f'{path.stem}: last_reviewed {value}, {age} days ago — {verdict}')
-    except (OSError, UnicodeError, ValueError) as error:
-        errors += 1
-        print(f'{path.stem}: review-age CHECK FAILED — {error}')
-print(f'Hub review age: {len(files)} docs checked; {errors} check failures')
-raise SystemExit(2 if errors else 0)
-PY_HUB_AGE
+     python3 "{VAULT}/.claude/scripts/hub-review.py" "{VAULT}" --report
      ```
 
-     Pass is a line per root doc plus the enumeration count, with no `CHECK FAILED`; exit 2 is a failed check, never an absent stamp or a current doc. Only the opening YAML frontmatter is read for this key. The date comes from the key, never from mtime (`_shared-rules.md` §22). The check never writes the key — a stale hub is a prompt to re-read it; stamping it would record a review that did not happen.
+     It reads the **active project cap** and **hub review window** from `07 System/Vault Organisation Principles.md` → *Project Doc Format*, announcing an unreadable value on stderr (`cap line unreadable — using default 5`, `window line unreadable — using default 14`), and counts root docs, excluding `Cold/` and `Backlog/`. Each root doc gets one line from its `last_reviewed: YYYY-MM-DD` frontmatter key, which is written only when a person has read the hub and confirmed its current-state section. A never-reviewed hub is flagged only the first time a report records it; later runs print `(already reported) — not re-flagged`. **Pass:** exit 0, one line per root doc and `0 check failures`. **Exit 1:** findings on stderr (over the cap, a stamp older than the window, a newly never-reviewed hub) to route below. **Exit 2:** the check failed (unreadable policy file or report folder, malformed or future stamp); report it, never as clean. The date comes from the key, never from mtime (`_shared-rules.md` §22). The check never writes the key: stamping a stale hub would record a review that did not happen.
+   - Staleness candidates: flag explicitly completed state or action sections with all tasks ticked. Missing conventional sections or inactivity alone do not establish a decision. Report priority-based pause/resume/abandon choices to review; only confirmed factual completion filing belongs here.
 
    **Confirm with user:**
    - Structure violations: fix a missing `bucket:` frontmatter key in-session via `locked-edit.sh`, with the user's confirmation
@@ -223,24 +180,23 @@ PY_HUB_AGE
      If it prints nothing, record the helper's stderr reason verbatim (`Claude Code memory: not found — <reason>`; exit 1 is confirmed absence of evidence, a lookup failure such as a missing `rg` is reported as such) and continue — do not fall back to `pwd` or to an arbitrary `~/.claude/projects/*/memory/`. A `NO MEMORY DIR under <P>` line is reported as that observation, not rewritten as "not present".
    - With more than one resolved directory, run every check and edit below once per `MEMORY DIR` and report them separately. Read `MEMORY.md`. **Do not read the topic files wholesale** — the directory grows to hundreds of files and its full text dwarfs the index; every mechanical check below operates on the index alone. Read an individual topic file only when its index line is a Migrate or Delete candidate and the decision needs its body.
    - Read `CLAUDE.md` from the vault root (needed for duplicate detection)
-   - Count the index's entries/lines, and the topic-file count (`ls "$M"/*.md | wc -l`, per resolved directory) — not their combined line count
 
    **Index health (mechanical — check every week):**
-   - `wc -lc` the `MEMORY.md` index. Two independent limits apply, and **the harness limit binds first — size the sweep to it, not to the line cap:**
-     - **A harness-enforced size budget.** Claude Code emits a `PostToolUse` warning on any edit to `MEMORY.md` once the index approaches its read limit, and names an explicit compaction target in the warning text. Observed 2026-07: warned at 19.6 KB, read limit quoted as 24.4 KB, compaction target quoted as **under 17.1 KB**. **Treat the target quoted in the live warning as authoritative** — it is the harness's own number and supersedes anything written here.
-     - **A line cap of ~200 lines**, past which entries are silently dropped from the system prompt with no warning.
-   - Flag for action at **≥150 lines or ≥17 KB**. Do not use a KB threshold looser than the harness's compaction target: a 22 KB flag passes an index the harness is already warning about, which is exactly how a bloated index survives a sweep that reports it healthy. (Undocumented internals — re-verify after a Claude Code update, and prefer an observed warning over these figures.)
-   - **When the index is over budget, compaction is a whole-file rewrite, not a few edits.** Shedding several KB across 100+ entries means every over-long hook, not the worst three. Rewrite the index in one pass, then verify: entry count unchanged, and every `](file.md)` link still resolves.
-   - Flag any index **hook** (the text after the link-closing `) — `, not the first ` — ` in a title) longer than ~120 chars: that's a hook that has bloated into a duplicate of its topic-file body. **The remedy is to trim the hook in place** — compress it to a one-line pointer; the detail already lives in the topic file. This is *not* a reason to migrate the entry. (A whole *line* over ~200 chars is usually just a long title/filename — that's fine; measure the hook, not the line.) Don't set this threshold so high that the flagged set can't close the gap to the size budget: an index needing several KB shed has dozens of over-long hooks, not three.
-   - **Orphan check — topic files missing from the index.** Every `.md` in the memory directory except `MEMORY.md` must have an index line; a topic file with none is invisible to relevance matching and can never fire, however good the rule is. Nothing warns about this, and it survives every sweep that only reads the index.
+   - Run the read-only index check once per resolved directory:
      ```bash
      DIRS=(); while IFS= read -r d; do DIRS+=("$d"); done < <("{VAULT}/.claude/scripts/resolve-claude-project-dir.sh" "{VAULT}")   # re-resolve: shell state doesn't persist between calls
      for P in "${DIRS[@]}"; do M="$P/memory"; [ -d "$M" ] || continue
-       for f in "$M"/*.md; do b=$(basename "$f"); [ "$b" = "MEMORY.md" ] && continue; rg -q -F "($b)" "$M/MEMORY.md" || echo "ORPHAN $b"; done
-       rg -o -P '\]\(\K[^)]+' "$M/MEMORY.md" | while read -r f; do [ -f "$M/$f" ] || echo "DANGLING $f"; done
+       python3 "{VAULT}/.claude/scripts/memory-index.py" --report "$M"; echo "exit $?"
      done
      ```
-     An `ORPHAN` is triaged like any entry — index it if the fact is still live, delete the file if it isn't. A `DANGLING` index line points at a file that no longer exists: drop the line. Run both directions after any index rewrite.
+     **Pass:** exit 0 and a `<dir> — N lines, N bytes, N links, N topics, 0 findings` line; report those counts. **Exit 1:** findings on stderr (an index of 150+ lines or 17,000+ bytes, a hook over 120 characters, an `ORPHAN` topic, a `DANGLING` link) to triage below. **Exit 2:** the check failed; report it, never as clean. Add `--max-bytes <bytes>` when a live harness warning quotes a tighter target. After a compaction rewrite, rerun with `--before <copy>` (the pre-edit index saved outside the memory directory): it fails if any link target or its count changed.
+   - Two independent limits apply, and **the harness limit binds first — size the sweep to it, not to the line cap:**
+     - **A harness-enforced size budget.** Claude Code emits a `PostToolUse` warning on any edit to `MEMORY.md` once the index approaches its read limit, and names an explicit compaction target in the warning text. Observed 2026-07: warned at 19.6 KB, read limit quoted as 24.4 KB, compaction target quoted as **under 17.1 KB**. **Treat the target quoted in the live warning as authoritative** — it is the harness's own number and supersedes anything written here.
+     - **A line cap of ~200 lines**, past which entries are silently dropped from the system prompt with no warning.
+   - Flag for action at **≥150 lines or ≥17 KB**. Do not use a KB threshold looser than the harness's compaction target: a 22 KB flag passes an index the harness is already warning about, which is exactly how a bloated index survives a sweep that reports it healthy. (Undocumented internals — re-verify after a Claude Code update, and prefer an observed warning over these figures.)
+   - **When the index is over budget, compaction is a whole-file rewrite, not a few edits.** Shedding several KB across 100+ entries means every over-long hook, not the worst three. Rewrite the index in one pass, then rerun the check with `--before`.
+   - Flag any index **hook** (the text after the link-closing `) — `, not the first ` — ` in a title) longer than ~120 chars: that's a hook that has bloated into a duplicate of its topic-file body. **The remedy is to trim the hook in place** — compress it to a one-line pointer; the detail already lives in the topic file. This is *not* a reason to migrate the entry. (A whole *line* over ~200 chars is usually just a long title/filename — that's fine; measure the hook, not the line.) Don't set this threshold so high that the flagged set can't close the gap to the size budget: an index needing several KB shed has dozens of over-long hooks, not three.
+   - **Orphan check — topic files missing from the index.** Every `.md` in the memory directory except `MEMORY.md` must have an index line; a topic file with none is invisible to relevance matching and can never fire, however good the rule is. Nothing warns about this, and it survives every sweep that only reads the index. An `ORPHAN` is triaged like any entry — index it if the fact is still live, delete the file if it isn't. A `DANGLING` index line points at a file that no longer exists: drop the line.
 
    **For each memory entry, classify (migration is the exception, not the default):**
    - **Trim (the usual index fix):** the index hook has bloated into a duplicate of its topic-file body. Compress the hook back to a one-line pointer and keep the entry — the detail stays in the topic file. This is the first remedy whenever the index is over (or near) cap; see *Index health* above.
