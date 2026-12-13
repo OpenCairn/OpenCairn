@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write item to Tickler.md under a date header with file locking
 # Usage: write-tickler.sh <tickler-file> <date> <item>
-#   date: YYYY-MM-DD format
+#   date: Gregorian calendar date in YYYY-MM-DD format
 #   item: The tickler item text (should include "- [ ] " prefix and any links)
 #
 # Examples:
@@ -10,7 +10,9 @@
 # Behaviour:
 #   - Creates file with template if missing
 #   - Creates date header if missing (inserted in chronological order)
-#   - Appends item under the date header
+#   - Inserts one item immediately below the header, preserving existing permissions
+#   - Ignores fenced examples and refuses to append inside an unclosed fence
+#   - Refuses duplicate target headers or dates straddling the insertion out of order
 #
 # Platform: Linux, macOS, Windows (Git Bash). Uses flock where available, mkdir-based fallback otherwise.
 
@@ -31,8 +33,9 @@ TICKLER_FILE="$1"
 TARGET_DATE="$2"
 ITEM="$3"
 
-# Validate date format
-if ! [[ "$TARGET_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+# Validate date format. Spell out the digits: a [0-9] range can match
+# non-ASCII digits under some locales.
+if ! [[ "$TARGET_DATE" =~ ^[0123456789]{4}-[0123456789]{2}-[0123456789]{2}$ ]]; then
     echo "Error: Date must be YYYY-MM-DD format, got: $TARGET_DATE"
     exit 1
 fi
@@ -72,93 +75,121 @@ ENDTEMPLATE
 # Acquire lock
 _lock "$LOCK_FILE" 10 || { echo "Failed to acquire lock" >&2; exit 1; }
 
-# Create file if missing
-if [ ! -f "$TICKLER_FILE" ]; then
-    printf "%s\n" "$TEMPLATE" > "$TICKLER_FILE"
+# Plan one byte-preserving splice under the lock. As in locked-edit.sh, use
+# Python for both the splice and the same-filesystem atomic replacement.
+if command -v python3 >/dev/null; then
+    PYTHON_BIN=python3
+elif command -v python >/dev/null; then
+    PYTHON_BIN=python
+else
+    echo "write-tickler.sh requires Python 3 (python3 or python)" >&2
+    exit 1
 fi
 
-# Use awk to insert item in correct place
-# Pass via ENVIRON (not -v) to avoid awk interpreting escape sequences in user input
-export _AWK_TARGET="$TARGET_DATE"
-export _AWK_ITEM="$ITEM"
-awk '
-function flush_blanks() {
-    printf "%s", pending_blanks
-    pending_blanks = ""
-}
+"$PYTHON_BIN" - "$TICKLER_FILE" "$TARGET_DATE" "$ITEM" "$TEMPLATE" <<'PY'
+import datetime
+import os
+import re
+import stat
+import sys
+import tempfile
 
-function insert_section() {
-    # Only normalize the seam where a new section is inserted.
-    pending_blanks = ""
-    print ""
-    print "## " target
-    print item
-    inserted = 1
-}
+path, date, item, template = sys.argv[1:]
+# The shell checks spelling. Validate only the requested date, before any note I/O.
+try:
+    datetime.date(*map(int, date.split("-")))
+except ValueError:
+    sys.exit(f"Error: Invalid calendar date: {date}")
 
-BEGIN {
-    target = ENVIRON["_AWK_TARGET"]
-    item = ENVIRON["_AWK_ITEM"]
-    in_content = 0
-    found_target = 0
-    inserted = 0
-    last_divider_line = 0
-}
+target = date.encode("ascii")
+if not item.strip() or "\n" in item or "\r" in item:
+    sys.exit("Error: Expected one non-empty Tickler item line")
 
-# Track when we pass the last --- divider
-/^---$/ {
-    last_divider_line = NR
-}
 
-# Delay blank lines so an insertion can replace its leading seam, while
-# preserving whitespace verbatim everywhere else (including user prose).
-/^[ \t]*$/ {
-    pending_blanks = pending_blanks $0 "\n"
-    next
-}
+def insertion_slot(lines):
+    dates = []
+    seen_divider = False
+    fence = None
+    for i, raw in enumerate(lines):
+        line = raw.rstrip(b"\r\n")
+        marker = re.match(rb" {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            # Only a run of the same character at least as long can close.
+            if marker and marker[1].startswith(fence) and not line[marker.end():].strip(b" \t"):
+                fence = None
+            continue
+        if marker:
+            # Backtick fence info strings cannot contain backticks.
+            if marker[1].startswith(b"~") or b"`" not in line[marker.end():]:
+                fence = marker[1]
+            continue
 
-# Check whether this line needs a new section before it
-{
-    # Check if this line is a date header in content section
-    if (NR > last_divider_line && last_divider_line > 0 && /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
-        current_date = substr($0, 4)  # Extract YYYY-MM-DD from "## YYYY-MM-DD"
+        # Keep bare-list dates unless a real divider identifies a preamble.
+        if not seen_divider and line == b"---":
+            dates.clear()
+            seen_divider = True
+        match = re.fullmatch(rb"## (\d{4}-\d{2}-\d{2})", line)
+        if match:
+            dates.append((i, match[1]))
 
-        # If this is our target date, mark it
-        if (current_date == target) {
-            found_target = 1
-            flush_blanks()
-            print
-            # Print the item right after the header
-            print item
-            inserted = 1
-            next
-        }
+    # The first equal or later heading is the only possible insertion
+    # point. Every date after it must be strictly later than the target.
+    if sum(day == target for _, day in dates) > 1:
+        sys.exit(f"Error: Duplicate Tickler sections for {date}")
+    slot, slot_date = next(((i, day) for i, day in dates if day >= target),
+                           (len(lines), None))
+    if any(i > slot and day <= target for i, day in dates):
+        sys.exit(f"Error: Tickler sections out of order for {date}")
+    if slot == len(lines) and fence:
+        sys.exit("Error: Cannot append inside an unclosed Tickler code fence")
+    return slot, slot_date
 
-        # If this date is later than target and we have not inserted yet
-        if (!inserted && current_date > target) {
-            # Separate the new section from both neighboring sections.
-            insert_section()
-            print ""
-        }
-    }
 
-    flush_blanks()
-    print
-}
+def insert(data):
+    lines = data.splitlines(keepends=True)
+    newline = b"\r\n" if data.partition(b"\n")[0].endswith(b"\r") else b"\n"
+    slot, slot_date = insertion_slot(lines)
+    bullet = os.fsencode(item) + newline
+    if slot_date == target:
+        if not lines[slot].endswith(b"\n"):
+            lines[slot] += newline
+        lines.insert(slot + 1, bullet)
+    else:
+        # Replace only the leading blank seam. Keep a blank after the
+        # new section even at EOF, as required by the Tickler template.
+        left = slot
+        while left and not lines[left - 1].strip(b" \t\r\n"):
+            left -= 1
+        if left and not lines[left - 1].endswith(b"\n"):
+            lines[left - 1] += newline
+        lines[left:slot] = [newline, b"## " + target + newline, bullet, newline]
+    return b"".join(lines)
 
-END {
-    # If we never inserted (target date is latest or no dates exist)
-    if (!inserted) {
-        insert_section()
-        print ""
-    } else {
-        flush_blanks()
-    }
-}
-' "$TICKLER_FILE" > "$TICKLER_FILE.tmp"
 
-mv "$TICKLER_FILE.tmp" "$TICKLER_FILE"
-unset _AWK_TARGET _AWK_ITEM
+try:
+    try:
+        with open(path, "rb") as source:
+            mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
+            data = source.read()
+    except FileNotFoundError:
+        data = os.fsencode(template) + b"\n"
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
+
+    result = insert(data)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tickler-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(result)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+except OSError as exc:
+    sys.exit(f"Error: Tickler write failed: {exc}")
+PY
 
 _unlock
 
