@@ -234,9 +234,9 @@ Do not route these tasks to area/project backlogs, Working Memory, Tickler or Wh
 
 For a missing destination day, use only shared §9’s **Extend the window** subsection; do not invoke its trimming pass from this step. New captures use their capture rules; they do not change this carry-forward rule.
 
-**Critical: carry items forward intact.** Move the full item text, sub-items, checklists, and surrounding context exactly as they appear. A multi-line checklist (e.g. a sprint with Tier 1/Tier 2 items) is an active working artefact — move the entire block, not a summary. Never summarise, condense, or strip items during routing — including `[x]` items. Completed items within a block are progress context.
+**Carry the whole block.** A section header (e.g. `### Morning (08:00–10:00)` or `**Sprint Tier 1:**`) and everything beneath it until the next section header form a block. If any `- [ ]` remains, copy the full text and context in order, preserving nesting, checkbox states (including `[x]` progress) and continuation links (planning §3). Never summarise or strip items.
 
-**Block boundary rule:** A section header (bold text line like `**Sprint Tier 1:**`) and all items beneath it until the next section header form a block. If *any* `- [ ]` item remains in a block, move the entire block (header + all items + `[x]` items). The destination should be a copy of the source block, not a reconstruction.
+**Preserve time context.** Adjust only wording that would change meaning on the destination day. Check each heading and line against its source day. Label time ranges and prefixes tied to that day as part of the original dated plan. Resolve relative dates (including deadlines) with `date -d` from that source date. Give past events their evidenced dates. If ambiguous, keep the exact wording with its source date. Never infer a new appointment or completion. Leave explicit dates, recurring times, code and existing anchors unchanged. Before collapse, verify one intact copy in the intended section with the original dates.
 
 Preserve existing project/area links when moving items. If an item lacks a link, add one (`→ [[03 Projects/...]]` or `→ [[04 Areas/...]]`). No link for items with no project context.
 
@@ -272,17 +272,52 @@ python3 - "$REPORT" "$SESSION_LOG" <<'PY'
 from pathlib import Path
 import re, sys
 report, log = map(Path, sys.argv[1:])
-active = False; items = []
-for line in report.read_text(encoding="utf-8").splitlines():
-    if re.match(r"^## Today.s Plan\s*$", line): active = True; continue
-    if line.startswith("## Sessions"): active = False
-    if active:
-        m = re.match(r"^([ \t]*)- (.*)$", line)
-        if m: items.append((len(m.group(1).expandtabs(4)), m.group(2)))
-leaves = [text for i, (indent, text) in enumerate(items)
+
+def unfenced_lines(path):
+    # Scan the whole file before interpreting headings or list indentation.
+    lines = []
+    fence = None
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        marker = re.match(r"[ \t]*(`{3,}|~{3,})(.*)", line)
+        if fence is not None:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence, opened = marker[1], number
+        else:
+            lines.append(line)
+    if fence is not None:
+        raise SystemExit(f"ERROR: ambiguous counts, unclosed code fence in {path} at line {opened}")
+    return lines
+
+def captured_day(lines):
+    markers = [i for i, line in enumerate(lines) if re.fullmatch(r" {0,3}##\s+Today['’]s Plan\s*", line)]
+    if not markers:  # Step 8 permits omitting the plan.
+        return
+    if len(markers) != 1:
+        raise SystemExit("ERROR: ambiguous plan, duplicate Today's Plan headings")
+    body = iter(lines[markers[0]+1:])
+    # Only the copied day H2 belongs inside the plan (planning §9 allows emoji and a theme).
+    day = next((line for line in body if line.strip()), "")
+    if not re.match(r"^ {0,3}##\s+[^\w]*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+\d{1,2}\s+"
+                    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b", day):
+        raise SystemExit("ERROR: ambiguous plan, expected copied day heading after Today's Plan")
+    for line in body:
+        if re.match(r"^ {0,3}#{1,2}(?:\s|$)", line) or line.rstrip() == "---":
+            break
+        yield line
+
+groups = [[]]
+for line in captured_day(unfenced_lines(report)):
+    # Step 9 also recognises standalone bold labels as block boundaries.
+    if re.match(r"^ {0,3}#{3,6}(?:\s|$)", line) or re.fullmatch(r"\*\*.+\*\*\s*", line):
+        groups.append([])
+    m = re.match(r"^([ \t]*)- (.*)$", line)
+    if m: groups[-1].append((len(m.group(1).expandtabs(4)), m.group(2)))
+leaves = [text for items in groups for i, (indent, text) in enumerate(items)
           if i+1 == len(items) or items[i+1][0] <= indent]
 closed = sum(text.startswith("✓") for text in leaves)
-heads = re.findall(r"^## Session ([0-9]+) - (.+)$", log.read_text(encoding="utf-8"), re.M) if log.exists() else []
+heads = re.findall(r"^## Session ([0-9]+) - (.+)$", "\n".join(unfenced_lines(log)), re.M) if log.exists() else []
 if len({n for n, _ in heads}) != len(heads): raise SystemExit("ERROR: duplicate session numbers")
 closeout = ("Goodnight:", "Goodnight catch-up via /morning", "Goodnight catch-up via $morning")
 sessions = sum(not topic.startswith(closeout) for _, topic in heads)

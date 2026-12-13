@@ -606,27 +606,222 @@ class CloseoutSnippetTests(unittest.TestCase):
                 self.assertEqual(out.read_text(), './small.py:1:subject phrase\n')
                 self.assertEqual(supplemental_err.read_bytes(), b'')
 
-    def test_collapse_counts_leaf_items_and_excludes_closeout_sessions(self):
+    def collapse_counts(self, source, body, sessions=''):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report, log = root/'report.md', root/'day.md'
+            report.write_text(body, encoding='utf-8')
+            log.write_text(sessions, encoding='utf-8')
+            return run_bash(recipe(source, 'COLLAPSE COUNTS'), root, REPORT=str(report), SESSION_LOG=str(log))
+
+    def test_collapse_counts_across_carries(self):
+        # Step 9 is prose. These are hand-worked This Week snapshots, not agent output.
+        fixtures = ROOT / 'tests/fixtures/goodnight'
+        original = (fixtures / 'source.md').read_text(encoding='utf-8')
+        title, triage, day, *future = original.split('\n## ')
+        self.assertEqual(day.splitlines()[0], 'Mon 28 Feb 2028')
+        scheduled = future[-1]
+        self.assertEqual(day.split('\n\n')[-1], scheduled.split('\n\n')[-1])
+        # Freeze only 28 Feb, before routing. Reproduce and Archive are closed.
+        # Empty input, QA, demo, build and sign-off are open. Review and Submit are parents.
+        plan = "## Today's Plan\n\n## " + day.replace('- [ ] ', '- ').replace('- [x] ', '- ✓ ')
+        self.assertEqual(plan.count('- Check empty input'), 1)
+
+        # Both carries must match the original blocks except for source-day anchors.
+        moved = triage.split('\n\n', 1)[1] + '\n' + day.split('\n\n', 1)[1].split('### Sign-off')[0]
+        for old, new in (
+            ('failed yesterday', 'failed on 2028-02-26'),
+            ('Morning (08:00', 'Morning (original plan 2028-02-28, 08:00'),
+            ('08:15 Review', '(original plan 2028-02-28, 08:15) Review'),
+            ('by tomorrow', 'by 2028-02-29'),
+            ('“11:30?” with QA', '“11:30?” with QA (from 2028-02-28)'),
+        ):
+            self.assertEqual(moved.count(old), 1)
+            moved = moved.replace(old, new)
+
+        # Empty the source sections and keep the scheduled copy on 3 Mar.
+        headings = [section.splitlines()[0] + '\n' for section in (triage, day, *future[:-1])]
+        empty = '\n## '.join([title, *headings, scheduled])
+        destinations = {'2028-02-29': 'Tue 29 Feb 2028', '2028-03-01': 'Wed 01 Mar 2028',
+                        '2028-03-02': 'Thu 02 Mar 2028'}
+        paths = (('Goodnight: Parser', '2028-02-29', '2028-03-01'),
+                 ('Goodnight catch-up via /morning', '2028-03-01', '2028-03-02'),
+                 ('Goodnight catch-up via $morning', '2028-03-01', '2028-03-02'))
         for source in GOODNIGHTS:
-            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); report, log = root/'report.md', root/'day.md'
-                report.write_text("# Report\n## Today's Plan\n## Day\n- Administration\n"
-                                  "  - ✓ Finished child\n  - Open child\n- ✓ Finished standalone\n"
-                                  "## Sessions\n1. Example\n")
-                log.write_text('## Session 1 - Work\n## Session 2 - Goodnight: Fixture\n'
-                               '## Session 3 - Late work\n## Session 4 - Goodnight catch-up via $morning')
-                result = run_bash(recipe(source, 'COLLAPSE COUNTS'), root, REPORT=str(report), SESSION_LOG=str(log))
+            script = recipe(source, 'COLLAPSE COUNTS')
+            for topic, first, second in paths:
+                with self.subTest(source=source, topic=topic), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    week = root / 'This Week.md'
+                    report, log = root / 'report.md', root / 'day.md'
+                    sessions = f'## Sessions\n1. Parser\n2. **{topic}**\n'
+                    week.write_text(original, encoding='utf-8')
+                    report.write_text(plan + sessions, encoding='utf-8')
+                    log.write_text(f'## Session 1 - Parser\n## Session 2 - {topic}\n', encoding='utf-8')
+
+                    def check(stage, closed=2, work=1):
+                        result = run_bash(script, root, REPORT=str(report), SESSION_LOG=str(log))
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), f'planned_leaf_items=7 closed_leaf_items={closed} '
+                                         f'recorded_work_sessions={work}', stage)
+
+                    check('before')
+                    for target in (first, second):
+                        week.write_bytes((fixtures / f'{target}.md').read_bytes())
+                        heading = '## ' + destinations[target] + '\n'
+                        self.assertEqual(empty.count(heading), 1)
+                        expected = empty.replace(heading, heading + '\n' + moved.rstrip() + '\n')
+                        self.assertEqual(week.read_text(encoding='utf-8'), expected)
+                        self.assertEqual(report.read_text(encoding='utf-8'), plan + sessions)
+                        check(target)
+
+                    # A report extension before Sessions must not enlarge the captured plan.
+                    tail = '## Calendar\n- ✓ Build review\n## Outside-Agent\n- Walk\n' + sessions
+                    report.write_text(plan + tail, encoding='utf-8')
+                    check('later headings')
+                    with log.open('a', encoding='utf-8') as stream:
+                        stream.write('## Session 3 - Profile parser\n')
+                    check('late session', work=2)
+                    changed = plan.replace('- Check empty input', '- ✓ Check empty input')
+                    report.write_text(changed + tail, encoding='utf-8')
+                    check('captured leaf closed', closed=3, work=2)
+
+    def test_collapse_counts_respect_bold_block_boundary(self):
+        # Step 9 also accepts standalone bold section labels. An indented new
+        # group must not turn the last leaf of the previous block into a parent.
+        plan = ("## Today's Plan\n## Mon 28 Feb 2028\n- Check with QA\n\n"
+                "**Release prep:**\n  - ✓ Prepare demo\n  - Inspect build\n")
+        for source in GOODNIGHTS:
+            with self.subTest(source=source):
+                result = self.collapse_counts(source, plan)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), 'planned_leaf_items=3 closed_leaf_items=2 recorded_work_sessions=2')
-                # Empty plan does not silently borrow bullets from Sessions.
-                report.write_text("## Today's Plan\n## Day\n## Sessions\n- ✓ Not a plan item\n")
-                empty = run_bash(recipe(source, 'COLLAPSE COUNTS'), root, REPORT=str(report), SESSION_LOG=str(log))
-                self.assertIn('planned_leaf_items=0 closed_leaf_items=0', empty.stdout)
-                # Duplicate numbers are a failed check rather than a usable inflated tally.
-                log.write_text('## Session 1 - One\n## Session 1 - Duplicate\n')
-                invalid = run_bash(recipe(source, 'COLLAPSE COUNTS'), root, REPORT=str(report), SESSION_LOG=str(log))
+                self.assertEqual(result.stdout.strip(),
+                                 'planned_leaf_items=3 closed_leaf_items=1 recorded_work_sessions=0')
+
+    def test_collapse_counts_stay_inside_captured_day(self):
+        plan = ("# Daily Report - Friday, 6 March 2026\n\n## Today's Plan\n\n## Fri 6 Mar\n"
+                "- ✓ Compile parser\n- Test parser\n")
+        blockers = "## Blockers\n- ✓ Restore build cache\n"
+        for source in GOODNIGHTS:
+            for topic in ('Goodnight: Parser', 'Goodnight catch-up via /morning', 'Goodnight catch-up via $morning'):
+                log = f'## Session 1 - Compile parser\n## Session 2 - {topic}\n'
+                late = log + '## Session 3 - Profile parser\n'
+                sessions = f"## Sessions\n1. Compile parser\n2. **{topic}** — Review build\n"
+                if topic.startswith('Goodnight:'):
+                    sessions += "## Calendar\n- ✓ Demo CLI\n## Outside-Agent\n- Review API\n"
+                for case, body, entries, closed, work in (
+                    ('original', plan + sessions, log, 1, 1),
+                    ('blockers', plan + blockers + sessions, log, 1, 1),
+                    ('late session', plan + blockers + sessions, late, 1, 2),
+                    ('confirmed closure', plan.replace('- Test', '- ✓ Test') + blockers + sessions, late, 2, 2),
+                ):
+                    with self.subTest(source=source, topic=topic, case=case):
+                        result = self.collapse_counts(source, body, entries)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(),
+                                         f'planned_leaf_items=2 closed_leaf_items={closed} recorded_work_sessions={work}')
+
+    def test_collapse_counts_groups_and_reports_without_sessions(self):
+        header = "## Today’s Plan\n## 💻 Fri 6 Mar — Parser\n"
+        # A carried ✓ is closed in the snapshot. The report supplies no completion date.
+        groups = ("### Morning\n- Parser\n  - Lexer\n    - ✓ Tokenise input\n    - Handle escapes\n"
+                  "- ✓ Build CLI\n### Afternoon\n  - Tests\n    - Add fixtures\n    - ✓ Run suite\n")
+        for source in GOODNIGHTS:
+            for tail in ('', '## Calendar\n- ✓ Run demo\n', '## Outside-Agent\n- Review API\n',
+                         '## Blockers\n- ✓ Fix CI\n', '## Build notes\n- ✓ Cache build\n',
+                         '# Appendix\n- ✓ Fix CI\n', '---\n*Links:*\n- Sessions: [[Build log]]\n'):
+                with self.subTest(source=source, tail=tail):
+                    result = self.collapse_counts(source, header + groups + tail)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(),
+                                     'planned_leaf_items=5 closed_leaf_items=3 recorded_work_sessions=0')
+
+    def test_collapse_counts_empty_or_omitted_plan(self):
+        for source in GOODNIGHTS:
+            for plan in ('', "## Today's Plan\n## Fri 6 Mar\n"):
+                with self.subTest(source=source, plan=plan):
+                    body = plan + "## Sessions\n- ✓ Deploy parser\n"
+                    empty = self.collapse_counts(source, body)
+                    self.assertEqual(empty.returncode, 0, empty.stderr)
+                    self.assertEqual(empty.stdout.strip(),
+                                     'planned_leaf_items=0 closed_leaf_items=0 recorded_work_sessions=0')
+
+    def test_collapse_counts_ignore_fenced_examples(self):
+        plan = ("## Today's Plan\n## Sunday 13 December\n- ✓ real\n"
+                "~~~\n- example\n## Fake\n~~~\n- [ ] open\n- [ ] also open\n")
+        log = '## Session 1 - work\n~~~\n## Session 2 - sample\n~~~\n'
+        for source in GOODNIGHTS:
+            with self.subTest(source=source):
+                result = self.collapse_counts(source, plan, log)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout,
+                                 'planned_leaf_items=3 closed_leaf_items=1 recorded_work_sessions=1\n')
+
+    def test_collapse_counts_filter_before_plan_and_session_lookup(self):
+        marker = "## Today's Plan\n"
+        sample = "```markdown\n## Today’s Plan\n## Fri 6 Mar\n- ✓ sample\n```\n"
+        plan = marker + sample + '## Fri 6 Mar\n- real\n'
+        log = ('## Session 1 - work\n  ```text\n## Session 1 - example\n  ```\n'
+               '## Session 2 - review\n## Session 3 - Goodnight: Build\n')
+        for source in GOODNIGHTS:
+            for report, planned in ((sample, 0), (sample + plan + sample, 1)):
+                with self.subTest(source=source, planned=planned):
+                    result = self.collapse_counts(source, report, log)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f'planned_leaf_items={planned} closed_leaf_items=0 '
+                                     'recorded_work_sessions=2\n')
+
+    def test_collapse_counts_preserve_structure_across_fences(self):
+        for source in GOODNIGHTS:
+            for char, other in (('`', '~'), ('~', '`')):
+                # Neither a shorter run, a different marker nor trailing text closes the block.
+                block = (f'    {char * 4}md\n{char * 3}\n{other * 4}\n{char * 4} text\n'
+                         '### Example\n**Example**\n    - ✓ sample\n---\n# Fake end\n'
+                         f'## Session 1 - sample\n    {char * 5}  \n')
+                plan = ("## Today's Plan\n## Fri 6 Mar\n- parent\n" + block +
+                        "  - ✓ child\n- real\n" + block + "### Group\n  - open\n")
+                log = '## Session 1 - work\n' + block + '## Session 2 - review\n'
+                for boundary in ('# Appendix', '## Calendar', '---'):
+                    with self.subTest(source=source, char=char, boundary=boundary):
+                        result = self.collapse_counts(source, plan + boundary + '\n- ✓ later\n', log)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout,
+                                         'planned_leaf_items=3 closed_leaf_items=1 recorded_work_sessions=2\n')
+
+    def test_collapse_counts_refuse_unclosed_fences(self):
+        plan = "## Today's Plan\n## Fri 6 Mar\n- real\n## Sessions\n"
+        log = '## Session 1 - work\n'
+        for source in GOODNIGHTS:
+            for report, entries in ((plan + '~~~\n## Today’s Plan\n', log),
+                                    ('```md\n' + plan, log),
+                                    (plan, log + '  ````\n## Session 2 - sample\n```\n')):
+                with self.subTest(source=source, report=report, entries=entries):
+                    result = self.collapse_counts(source, report, entries)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('unclosed', result.stderr)
+                    self.assertEqual(result.stdout, '')
+
+    def test_collapse_counts_refuse_duplicate_session_numbers(self):
+        for source in GOODNIGHTS:
+            with self.subTest(source=source):
+                body = "## Today's Plan\n## Fri 6 Mar\n- Test parser\n## Sessions\n"
+                invalid = self.collapse_counts(source, body, '## Session 1 - Build\n## Session 1 - Test\n')
                 self.assertNotEqual(invalid.returncode, 0)
-                self.assertIn('ERROR: duplicate', invalid.stderr)
+                self.assertIn('ERROR: duplicate session numbers', invalid.stderr)
+                self.assertEqual(invalid.stdout, '')
+
+    def test_collapse_counts_refuse_ambiguous_plan(self):
+        marker = "## Today's Plan\n"
+        plan = marker + "## Fri 6 Mar\n- Test parser\n"
+        for source in GOODNIGHTS:
+            for body in (plan + "## Sessions\n## Today’s Plan\n## Fri 6 Mar\n- ✓ Build CLI\n",
+                         marker + "## Build notes\n- ✓ Build CLI\n",
+                         marker + "- ✓ Build CLI\n## Blockers\n- Restore CI\n"):
+                with self.subTest(source=source, body=body):
+                    result = self.collapse_counts(source, body)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('ERROR: ambiguous', result.stderr)
+                    self.assertEqual(result.stdout, '')
 
     def test_durability_scan_has_distinct_candidate_and_empty_observations(self):
         for source in CLOSEOUTS:
