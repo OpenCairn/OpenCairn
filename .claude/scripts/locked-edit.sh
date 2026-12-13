@@ -66,7 +66,8 @@
 #     as the seam before the next heading. This collapses a section to a
 #     summary in one call; the replacement supplies its own heading line.
 #   - --no-replacement, with stdin empty or whitespace-only: the section is
-#     deleted together with its trailing blank lines.
+#     deleted together with its trailing blank lines. Redirect < /dev/null
+#     for immediate EOF. An unfinished input stream is refused after 1 s.
 # The choice must be explicit: empty stdin without --no-replacement, or a
 # replacement on stdin with it, is a usage error (exit 1) and writes nothing.
 # stdout carries the section as it stood - the same bytes the hash covers, the
@@ -945,6 +946,18 @@ _le_cleanup() {
 trap '_le_cleanup' EXIT
 if [ "$MODE" = "--show-section" ] || { [ "$MODE" = "--delete-section" ] && [ -t 0 ]; }; then
     : > "$STDIN_FILE"
+elif [ "$SECTION_NO_REPLACEMENT" = 1 ]; then
+    # Require EOF before taking the lock. Bound the whole copy, including
+    # waits after partial input, and keep every byte for the check below.
+    "$PYTHON_BIN" -c '
+import subprocess, sys
+try:
+    subprocess.run(["cat"], check=True, timeout=1)
+except subprocess.TimeoutExpired:
+    sys.exit("--no-replacement: stdin did not close within 1 s. Use < /dev/null for a pure deletion.")
+except (OSError, subprocess.CalledProcessError):
+    sys.exit("--no-replacement: could not read stdin. Use < /dev/null for a pure deletion.")
+' > "$STDIN_FILE"
 else
     cat > "$STDIN_FILE"
 fi

@@ -131,6 +131,37 @@ class LockedEditDeleteSectionTests(unittest.TestCase):
         self.assertEqual(self.text(), PLAN)
         self.assertEqual(result.stdout, "")
 
+    def test_no_replacement_requires_eof_even_after_whitespace(self) -> None:
+        heading = "## Mon 1 — Deep work"
+        sha = self.section_sha(heading)
+        self.assertEqual(sha, hashlib.sha256((MONDAY + "\n").encode()).hexdigest())
+        command = [str(SCRIPT), str(self.target), "--delete-section", heading, sha, "--no-replacement"]
+        for prefix in (b"", b" \t\n"):
+            with self.subTest(prefix=prefix):
+                # Keep the writer separate so communicate cannot send EOF.
+                r, w = os.pipe()
+                with os.fdopen(r, "rb") as reader, os.fdopen(w, "wb", buffering=0) as writer:
+                    writer.write(prefix)
+                    with subprocess.Popen(
+                        command, stdin=reader, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, env=self.environment(),
+                    ) as proc:
+                        try:
+                            out, err = proc.communicate(timeout=3)
+                        finally:
+                            writer.close()  # Release a regressed blocking cat before waiting.
+                self.assertEqual(proc.returncode, 1, err)
+                self.assertIn(b"/dev/null", err)
+                self.assertEqual(out, b"")
+                self.assertEqual(self.target.read_bytes(), PLAN.encode())
+                self.assertFalse((self.config / ".session-state").exists())
+
+    def test_no_replacement_accepts_completed_whitespace(self) -> None:
+        result = self.run_delete("## Mon 1 — Deep work", " \t\n\u2003", no_replacement=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.target.read_bytes(), PLAN.replace(MONDAY + "\n", "").encode())
+        self.assertEqual(result.stdout, MONDAY + "\n")
+
     def test_no_replacement_deletes_the_section_and_its_trailing_blank_lines(self) -> None:
         result = self.run_delete("## Mon 1 — Deep work", no_replacement=True)
 
