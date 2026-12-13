@@ -127,6 +127,58 @@ class ParboilCheckTests(unittest.TestCase):
         self.add('user', 'Continue working.')
         self.assertIn('<parboil-trigger', self.hook())
 
+    def start_snapshot(self):
+        # Give each subtest its own trigger, even if a previous Stop failed.
+        self.draft = self.state / f'{self.sid}.parboil.md'
+        self.marker = self.state / f'{self.sid}.parboil.state'
+        self.parked = self.state / f'{self.sid}.parked-ledger-lines'
+        for path in (self.draft, self.marker, self.parked):
+            path.unlink(missing_ok=True)
+        self.assertIn('<parboil-trigger', self.hook())
+        self.draft.write_bytes(b'unsaved draft\r\n')
+
+    def test_fenced_examples_preserve_snapshot(self):
+        saved = '✓ Session 1 saved: log.md\nParked.'
+        quick = '✓ Session 1 saved: log.md\nQuick parked.'
+        merged = '✓ Merged into Session 1'
+        examples = [
+            f'~~~~markdown\n~~~\n{saved}\n~~~\n~~~~',
+            f'`````text\n````\n{quick}\n`````',
+            f'~~~\n````\n{merged}\n~~~',
+            f'```\n~~~~\n{saved}\n```',
+            f'   ~~~text\r\n  ~~~~ suffix\r\n{merged}\r\n   ~~~\r\n',
+            f'```text\n```more\n{quick}\n```',
+            f'~~~\n{saved}',
+            f'```text\n{merged}\n````',
+        ]
+        for message in examples:
+            for watermark in (None, b'2\n'):
+                with self.subTest(message=message, watermark=watermark):
+                    self.start_snapshot()
+                    if watermark is not None:
+                        self.parked.write_bytes(watermark)
+                    draft, marker = self.draft.read_bytes(), self.marker.read_bytes()
+                    self.assertEqual(self.hook(event='Stop', last_assistant_message=message), '')
+                    actual = tuple(p.read_bytes() if p.exists() else None
+                                   for p in (self.draft, self.marker, self.parked))
+                    self.assertEqual(actual, (draft, marker, watermark))
+
+    def test_completion_after_matching_fence_retires_snapshot(self):
+        for message in [
+            '~~~~markdown\n~~~\n~~~~\n✓ Session 1 saved: log.md\nParked.',
+            '  ```text\r\n~~~~\r\n ````` \t\r\n✓ Session 1 saved: log.md\r\nQuick parked.\r\n',
+            '~~~text\n~~~ suffix\n~~~~ \t\n✓ Merged into Session 1',
+        ]:
+            with self.subTest(message=message):
+                self.start_snapshot()
+                with self.ledger.open('a') as f:
+                    f.write('new write\n')
+                self.assertEqual(self.hook(event='Stop', last_assistant_message=message), '')
+                self.assertFalse(self.draft.exists())
+                self.assertFalse(self.marker.exists())
+                lines = self.ledger.read_bytes().count(b'\n')
+                self.assertEqual(self.parked.read_bytes(), f'{lines}\n'.encode())
+
     def test_completion_observation_does_not_emit_shadow_snapshot(self):
         self.assertEqual(self.hook(event='Stop', last_assistant_message='Parked.'), '')
 

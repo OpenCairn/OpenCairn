@@ -73,9 +73,15 @@ if [ "$EVENT" = "Stop" ]; then
     # example of the contract do not establish completion.
     if printf '%s' "$INPUT" | jq -e '
         (.last_assistant_message // "") | split("\n")
-        | reduce .[] as $line ({fenced:false, lines:[]};
-            if ($line | test("^\\s*(```|~~~)")) then .fenced = (.fenced | not)
-            elif .fenced then . else .lines += [$line] end)
+        | reduce .[] as $line ({fence:null, lines:[]};
+            ($line | capture("^\\s*(?<run>`{3,}|~{3,})(?<rest>.*)$") // null) as $mark
+            | .fence as $open
+            | if $open then
+                # The full opening run must be a prefix of the closing run.
+                if $mark and ($mark.run | startswith($open)) and ($mark.rest | test("^\\s*$"))
+                then .fence = null else . end
+              elif $mark then .fence = $mark.run
+              else .lines += [$line] end)
         | (.lines | join("\n"))
         | (test("(?im)^\\s*(?:Quick )?Parked\\.\\s*$")
            and test("✓ Session [0-9]+ saved:"))
