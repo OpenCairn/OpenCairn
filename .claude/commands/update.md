@@ -467,6 +467,8 @@ If no differences:
 ✓ Already up to date. Commands and scripts match the latest template.
 ```
 
+If the diff is empty and `--dry-run` is set, stop here, even with `--force`. Do not check the live marker, enter Step 6b, copy live files or write the install manifest.
+
 If the live Codex install marker exists (`[ -f "${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules.md" ]`), do **not** stop: skip repository apply/commit and continue to Step 6b with every file committed at `HEAD` under `codex/skills/` as the live-sync candidate set. This is the bootstrap and drift-recovery path for a Codex user whose checkout is current but the live skills are stale. Otherwise stop here.
 
 ### Step 5: Preview Changes
