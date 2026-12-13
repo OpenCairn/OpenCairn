@@ -1,11 +1,11 @@
 ---
 name: transcribe
-description: Transcribe audio files or YouTube videos locally with Cohere Transcribe 2.0 GGUF (via Handy) by default for English, WhisperX fallback, and optional speaker diarisation
+description: Transcribe audio files or YouTube videos locally with Cohere Transcribe 2.0 GGUF through Handy for English when Handy is installed, WhisperX otherwise, and optional speaker diarisation
 ---
 
 # Transcribe — Audio to Text
 
-Transcribe audio files locally. Handy with Cohere Transcribe 2.0 GGUF (Q8_0) is the default for English; WhisperX is available for retries, other languages, or when Handy/GPU support is unavailable. Both paths use WhisperX alignment and optional pyannote diarisation.
+Transcribe audio files locally. For English, Handy with Cohere Transcribe 2.0 GGUF (Q8_0) is the default when Handy is installed, and the skill downloads the model if it is missing; WhisperX handles other languages, retries, and machines without Handy or a GPU Handy can bind to. Both paths use WhisperX alignment and optional pyannote diarisation.
 
 ## When to use
 
@@ -36,7 +36,7 @@ Flags (parsed from arguments):
 - `--diarize` or `--diarise` — enable speaker diarisation
 - `--speakers N` — exact number of speakers (implicitly enables diarisation)
 - `--min-speakers N` / `--max-speakers N` — speaker count range (implicitly enables diarisation)
-- `--engine whisperx|handy-gguf` — default `handy-gguf` for English; `whisperx` explicitly selects the fallback. The Handy adapter requires English audio and the installed GGUF model; it does not detect the source language.
+- `--engine whisperx|handy-gguf` — default `handy-gguf` for English when Handy is installed, otherwise `whisperx`; `whisperx` explicitly selects WhisperX. The Handy adapter requires English audio; it does not detect the source language.
 - `--raw` — skip LLM cleanup pass (save the selected engine's output)
 - `--no-timestamps` — omit timestamps from output
 - `--no-published` — skip the published-transcript check (Phase 0); use the selected local engine
@@ -106,13 +106,19 @@ A published transcript (podcast show site, Substack, official transcript page) i
 
 ### Engine selection and Handy GGUF input
 
-Use Handy GGUF for English unless the user selects WhisperX. Establish the source language from reliable source information or a short language probe if unknown. For non-English or mixed-language material, select WhisperX with multilingual `large-v3` before inference; export `TRANSCRIBE_ENGINE=whisperx` and `TRANSCRIBE_WHISPER_MODEL=large-v3`. For an English WhisperX retry/fallback, use `distil-large-v3.5`.
+Use Handy GGUF for English when Handy is installed (`command -v handy`), unless the user selects WhisperX; without Handy, use WhisperX. Establish the source language from reliable source information or a short language probe if unknown. For non-English or mixed-language material, select WhisperX with multilingual `large-v3` before inference; export `TRANSCRIBE_ENGINE=whisperx` and `TRANSCRIBE_WHISPER_MODEL=large-v3`. For an English WhisperX retry/fallback, use `distil-large-v3.5`.
 
 If the default Handy route is unavailable or fails its GPU-binding check, retry locally with WhisperX and report the effective engine. Honour an explicit engine request by reporting its failure rather than silently switching. Do not change to paid cloud processing without authorisation.
 
-For the Handy route, first verify `handy --help` advertises `--transcribe-file` and `--json`, and the requested GGUF model is already installed. Do not change live dictation settings or download/install software implicitly. Keep the normal WhisperX prerequisites: this route still uses its alignment and diarisation environment.
+For the Handy route, first verify `handy --help` advertises `--transcribe-file` and `--json`. Then check the model: write `timeout 60 handy --list-models --json` to a scratch file (piping it into `head` leaves Handy running) and read the entry whose `id` is `handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf`. If its `is_downloaded` is false, tell the user this is a one-time download of about 2.2 GB, then fetch it into the Hugging Face cache, where Handy finds it, at the revision Handy's catalogue pins:
 
-Convert the complete input with ffmpeg to **16kHz mono signed 16-bit PCM WAV**, using a unique scratch directory outside the vault. Run `scripts/handy_gguf.py` with `~/venvs/whisperx/bin/python3`, passing the WAV and a fresh scratch JSON path as positional arguments and `--model handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf`. The helper's own default stays Parakeet TDT 0.6B v3; omit `--model` only when Cohere Transcribe 2.0 is not installed. The helper keeps all audio, divides it at quiet points near 30 seconds, transcribes through Handy, and returns timed chunk text. Set `TRANSCRIBE_INPUT` to that same converted WAV, `TRANSCRIBE_GGUF_JSON` to that JSON path, and `TRANSCRIBE_ENGINE=handy-gguf` in the Phase 2 exec call. Resolve the helper relative to this skill/command file, not the working directory.
+```bash
+~/venvs/whisperx/bin/python3 -c "from huggingface_hub import hf_hub_download as d; print(d('<repo_id>', '<filename>', revision='<revision>'))"
+```
+
+Take `<repo_id>` and `<revision>` from the entry's `source.HuggingFace` fields and `<filename>` from its `filename`. List the models again and require `is_downloaded: true` before transcribing; if the download fails or Handy still does not list the model as downloaded, use WhisperX and say why. Do not change Handy's live dictation settings. Keep the normal WhisperX prerequisites: this route still uses its alignment and diarisation environment.
+
+Convert the complete input with ffmpeg to **16kHz mono signed 16-bit PCM WAV**, using a unique scratch directory outside the vault. Run `scripts/handy_gguf.py` with `~/venvs/whisperx/bin/python3`, passing the WAV and a fresh scratch JSON path as positional arguments and `--model handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf`. Always pass this model: the helper's own default is a different one. The helper keeps all audio, divides it at quiet points near 30 seconds, transcribes through Handy, and returns timed chunk text. Set `TRANSCRIBE_INPUT` to that same converted WAV, `TRANSCRIBE_GGUF_JSON` to that JSON path, and `TRANSCRIBE_ENGINE=handy-gguf` in the Phase 2 exec call. Resolve the helper relative to this skill/command file, not the working directory.
 
 The helper records the actual backend, durations and logs, and fails if a GPU binding is not verified. Use `--allow-cpu` only for an intentional CPU run; do not label that accelerated. Its text includes Handy's configured custom-word corrections, so record vocabulary/configuration when comparing engines. Chunk bounds are approximate: run the alignment below before presenting timestamps. Empty chunks may represent silence; inspect the source if they contain speech. Keep the existing output formatting, cleanup and locked-save rules, and use the actual `model` field in the transcript header.
 
