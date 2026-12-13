@@ -175,6 +175,39 @@ class LockedEditReplaceManyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(self.target.read_text(encoding="utf-8"), original)
         self.assertIn("pair 1 of 2", result.stderr)
+        self.assertFalse((self.config / ".session-state").exists())
+
+    def test_self_overlapping_matches_reject_the_entire_batch(self) -> None:
+        for original, old, count, number in [
+            ("ababa tail", "aba", 2, 1),
+            ("aaaaa tail", "aaa", 3, 1),
+            ("é🙂é🙂é tail\r\n", "é🙂é", 2, 1),
+            ("ababa tail", "aba", 2, 2),
+        ]:
+            with self.subTest(original=original, number=number):
+                self.target.write_bytes(original.encode("utf-8"))
+                pairs = [{"old": old, "new": "X"}, {"old": "tail", "new": "Y"}]
+                if number == 2:
+                    pairs.reverse()
+
+                result = self.run_many(pairs)
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(f'pair {number} of 2 ("{old}")', result.stderr)
+                self.assertIn(f"matched {count} times", result.stderr)
+                self.assertEqual(self.target.read_bytes(), original.encode("utf-8"))
+                self.assertNotIn("Locked edit applied", result.stdout)
+                self.assertFalse((self.config / ".session-state").exists())
+
+    def test_unique_matches_can_be_adjacent(self) -> None:
+        for original, expected in [("aba tail", "X Y"), ("abatail", "XY")]:
+            with self.subTest(original=original):
+                self.target.write_text(original, encoding="utf-8")
+
+                result = self.run_many([{"old": "aba", "new": "X"}, {"old": "tail", "new": "Y"}])
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.target.read_bytes(), expected.encode("utf-8"))
 
     def test_overlapping_pairs_are_refused(self) -> None:
         original = "alpha beta gamma\n"
@@ -187,6 +220,7 @@ class LockedEditReplaceManyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(self.target.read_text(encoding="utf-8"), original)
         self.assertIn("pairs 1 and 2 overlap", result.stderr)
+        self.assertFalse((self.config / ".session-state").exists())
 
     def test_malformed_payloads_are_usage_errors(self) -> None:
         original = "one\n"
@@ -224,6 +258,25 @@ class LockedEditReplaceManyTests(unittest.TestCase):
         self.assertEqual(len(receipts), 1)
         self.assertEqual(receipts[0]["mode"], "--replace")
         self.assertNotIn("invoked_mode", receipts[0])
+
+    def test_single_replace_rejects_self_overlap(self) -> None:
+        self.target.write_bytes(b"ababa tail")
+
+        result = self.run_script("--replace", f"aba\n{SEP}\nX")
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("matched 2 times", result.stderr)
+        self.assertEqual(self.target.read_bytes(), b"ababa tail")
+        self.assertFalse((self.config / ".session-state").exists())
+
+    def test_replace_all_counts_only_non_overlapping_replacements(self) -> None:
+        self.target.write_bytes(b"ababa aba tail")
+
+        result = self.run_script("--replace-all", f"aba\n{SEP}\nX")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.target.read_bytes(), b"Xba X tail")
+        self.assertEqual(self.receipts()[0]["occurrences"], 2)
 
     def test_no_temp_files_are_left_behind_without_a_session_id(self) -> None:
         self.target.write_text("alpha\nbeta\n", encoding="utf-8")

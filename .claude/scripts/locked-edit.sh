@@ -27,6 +27,8 @@
 #   ========OPENCAIRN-LOCKED-EDIT-SEP========
 # then the new string. (A literal separator line must not appear inside content;
 # it won't in normal vault prose.) Matching is LITERAL, never regex.
+# For --replace and --replace-many, overlapping starts count separately
+# ("aba" occurs twice in "ababa"). --replace-all takes non-overlapping matches.
 #
 # --replace-many applies several exactly-once replacements under ONE lock
 # acquisition and ONE atomic write. stdin is a JSON array of objects, each with
@@ -1191,6 +1193,15 @@ if mode == "--append":
     atomic_write(target, after)
     sys.exit(0)
 
+def count_literal_starts(content, old):
+    # Advance by one character so a match may start inside the previous one.
+    count = 0
+    start = content.find(old)
+    while start != -1:
+        count += 1
+        start = content.find(old, start + 1)
+    return count
+
 if mode == "--replace-many":
     def usage(message):
         sys.stderr.write("--replace-many: %s\n" % message)
@@ -1224,7 +1235,7 @@ if mode == "--replace-many":
     failure = 0
     matches = []
     for number, pair in enumerate(pairs, 1):
-        count = content.count(pair["old"])
+        count = count_literal_starts(content, pair["old"])
         if count == 0:
             sys.stderr.write("%s: old_string not found in %s\n" % (label(number, pair["old"]), target))
             failure = failure or 2
@@ -1377,7 +1388,7 @@ if not os.path.exists(target):
     sys.exit(2)
 content = before_bytes.decode("utf-8")
 
-count = content.count(old)
+count = count_literal_starts(content, old) if mode == "--replace" else content.count(old)
 if count == 0:
     sys.stderr.write("old_string not found in %s\n" % target)
     sys.exit(2)

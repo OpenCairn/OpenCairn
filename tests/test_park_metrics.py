@@ -15,6 +15,21 @@ spec.loader.exec_module(m)
 
 
 class MetricsTests(unittest.TestCase):
+    def test_duplicate_annotation_keys_refuse_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "runs.json").write_text('{"runs":[{"id":"a"}]}')
+            path = state / "annotations.json"
+            for data in ('{"a":{"review_rounds":1},"a":{}}',
+                         '{"a":{"review_rounds":1,"review_rounds":2}}'):
+                path.write_text(data)
+                result = subprocess.run([sys.executable, m.__file__, "--state", tmp, "record",
+                                         "--run-id", "a", "--outcome", "completed"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("duplicate key", result.stderr)
+                self.assertEqual(path.read_text(), data)
+
     def parse(self, events, harness='claude', raw=''):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'session.jsonl'

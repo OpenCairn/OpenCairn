@@ -254,6 +254,25 @@ def read(path, fallback):
     return json.loads(path.read_text()) if path.exists() else fallback
 
 
+def read_annotations(state):
+    path = state / 'annotations.json'
+
+    def unique_keys(pairs):
+        # Check decoded run IDs and fields before a dict can silently discard a measurement.
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'{path}: duplicate key {key!r}')
+            result[key] = value
+        return result
+
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return {}
+    return json.loads(text, object_pairs_hook=unique_keys)
+
+
 @contextmanager
 def locked(state):
     state.mkdir(parents=True, exist_ok=True)
@@ -330,7 +349,7 @@ def collect(args):
         rows = [r for data in cache['files'].values() for r in data['rows']
                 if epoch(r['started_at']) >= epoch(args.since)]
         unique = {r['id']: r for r in rows}
-        annotations = read(args.state / 'annotations.json', {})
+        annotations = read_annotations(args.state)
         for row in unique.values():
             row['source_present'] = row['transcript'] in current
             row['reported'] = annotations.get(row['id'], {})
@@ -378,7 +397,7 @@ def annotate(args):
                   'human_review_minutes', 'human_corrections', 'outcome') if getattr(args, key) is not None}
         if not fields:
             raise ValueError('Supply at least one measurement; missing values are not zero')
-        annotations = read(args.state / 'annotations.json', {})
+        annotations = read_annotations(args.state)
         entry = annotations.setdefault(row['id'], {})
         entry.update(fields)
         entry['recorded_at'] = stamp()
@@ -459,7 +478,7 @@ def summary(args):
 
 def report(args):
     data, header = collected(args)
-    annotations = read(args.state / 'annotations.json', {})
+    annotations = read_annotations(args.state)
     print(header)
     print(f"Sources: {data.get('sources_by_harness', {})}; missing required: {data.get('missing_required_harnesses', [])}")
     print('id | harness | start | wall min | boundary/status | review rounds | fixes | human min')
