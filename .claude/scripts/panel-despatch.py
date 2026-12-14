@@ -34,7 +34,9 @@ Gemini seat routes:
        reads of the run directory (agy otherwise reads temp directories as well as its workspace).
        If the seat ends with no review and at least 60 s remain, run falls back once to the api route and records it.
   api  The Gemini CLI as configured (model.name in ~/.gemini/settings.json), read-only by gemini-ro-policy.toml.
-  PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors but still needs agy on PATH.
+  With agy on PATH but no gemini CLI, agy is used even below the floors or with its usage unreadable, and the
+  route line says so. PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors. A forced route
+  needs its binary on PATH.
 
 The Claude seat is despatched by the calling harness, not here: prepare prints its one-line prompt, and its report
 goes in claude.out.
@@ -192,13 +194,18 @@ def _agy_quota():
 
 
 def choose_gemini_route():
+    """Never a route whose binary is missing, except the api route when neither CLI is installed: run then reports
+    the missing binary, as it did before agy was a route."""
     forced = os.environ.get("PANEL_GEMINI_ROUTE", "").strip().lower()
     if forced not in ("", "api", "agy"):
         die(f"PANEL_GEMINI_ROUTE takes api or agy, got {forced!r}")
     floors = {"weekly": _env_percent("PANEL_AGY_MIN_WEEKLY", AGY_MIN_WEEKLY),
               "5h": _env_percent("PANEL_AGY_MIN_5H", AGY_MIN_5H)}
     api = {"route": "api", "model": _api_model()}
+    has_gemini = shutil.which("gemini") is not None
     if forced == "api":
+        if not has_gemini:
+            die("PANEL_GEMINI_ROUTE=api but gemini is not on PATH")
         return dict(api, skipped="PANEL_GEMINI_ROUTE=api")
     if not shutil.which("agy"):
         if forced == "agy":
@@ -209,9 +216,12 @@ def choose_gemini_route():
     if forced == "agy":
         return dict(agy, forced=True)
     if quota is None:
-        return dict(api, skipped="agy usage unreadable")
-    low = [f"{w} {_pct(quota[w])} < {floors[w]:g}%" for w in ("weekly", "5h") if quota[w] < floors[w]]
-    return dict(api, skipped="; ".join(low)) if low else agy
+        why = "agy usage unreadable"
+    else:
+        why = "; ".join(f"{w} {_pct(quota[w])} < {floors[w]:g}%" for w in ("weekly", "5h") if quota[w] < floors[w])
+    if not why:
+        return agy
+    return dict(api, skipped=why) if has_gemini else dict(agy, only=f"gemini CLI not on PATH; {why}")
 
 
 def _pct(value):  # rounded down, so a value under its floor never prints as equal to it
@@ -222,7 +232,7 @@ def describe_route(route):
     if route.get("route") == "agy":
         text = f"agy subscription, {route['model']}"
         q = route.get("quota")
-        notes = (["forced"] if route.get("forced") else []) + \
+        notes = (["forced"] if route.get("forced") else []) + ([route["only"]] if route.get("only") else []) + \
                 ([f"quota at prepare: weekly {_pct(q['weekly'])}, 5h {_pct(q['5h'])}"] if q else [])
         return text + (f" ({'; '.join(notes)})" if notes else "")
     text = f"gemini CLI, {route.get('model', 'gemini-default')}"

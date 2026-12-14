@@ -375,6 +375,20 @@ class PanelDespatch(unittest.TestCase):
         run = self.prepare(seats="gemini", FAKE_USAGE="text", FAKE_WEEKLY="0.5")  # the tab-separated form
         self.assertEqual({"weekly": 50.0, "5h": 100.0}, self.route_of(run)["quota"])
 
+    def test_agy_only_machine_uses_agy_below_the_floors(self):
+        self.fake_agy()
+        (self.bin / "gemini").unlink()
+        run = self.prepare(seats="gemini", FAKE_WEEKLY="0.1")
+        self.assertEqual("agy", self.route_of(run)["route"])
+        self.assertIn("gemini: agy subscription, gemini-4-neon-high (gemini CLI not on PATH; weekly 10% < 25%; "
+                      "quota at prepare: weekly 10%, 5h 100%)", self.prepared)
+        run = self.prepare(seats="gemini", FAKE_USAGE="garbage")
+        self.assertEqual("agy", self.route_of(run)["route"])
+        self.assertIn("(gemini CLI not on PATH; agy usage unreadable)", self.prepared)
+        out = self.run_script("prepare", "--brief", self.brief, "--seats", "gemini", PANEL_GEMINI_ROUTE="api")
+        self.assertEqual(2, out.returncode)
+        self.assertIn("PANEL_GEMINI_ROUTE=api but gemini is not on PATH", out.stderr)
+
     def test_forced_routes(self):
         self.fake_agy()
         self.prepare(seats="gemini", PANEL_GEMINI_ROUTE="api")
