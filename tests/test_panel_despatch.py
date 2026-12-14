@@ -440,15 +440,68 @@ class PanelDespatch(unittest.TestCase):
     def test_a_response_with_a_failing_exit_is_not_a_review(self):
         self.assert_fell_back_from("exit", "exit 2", "half a review")
 
-    def test_agy_timeout_is_recorded_without_a_fallback(self):
+    def assert_no_fallback(self, run, out, blocker, exit_code):
+        self.assertEqual(3, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("agy", self.route_of(run)["route"])
+        self.assertEqual(blocker, self.route_of(run)["no_fallback"])
+        self.assertEqual(f"{exit_code}\n", (run / "gemini.exit").read_text())
+        self.assertFalse((run / "gemini.agy.exit").exists())
+        self.assertEqual([], self.calls("gemini"))
+        self.assertIn(f"failed, no fallback: {blocker})", out.stdout)
+
+    def test_a_stopped_run_does_not_fall_back(self):
         self.fake_agy()
         run = self.prepare(seats="gemini")
-        out = self.run_script("run", run, "--timeout", "1", FAKE_AGY_SLEEP="1")
-        self.assertEqual(3, out.returncode)
-        self.assertEqual("124\n", (run / "gemini.exit").read_text())
-        self.assertRegex(out.stdout, r"gemini\s+failed\s+timed out")
-        self.assertFalse((self.log / "gemini.args").exists())
-        self.assertFalse((run / "gemini.agy.exit").exists())
+        proc = subprocess.Popen([sys.executable, str(self.scripts / "panel-despatch.py"), "run", str(run)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=dict(self.env, FAKE_AGY_SLEEP="1"))
+        for _ in range(100):
+            if (self.log / "agy.args").exists():
+                break
+            time.sleep(0.1)
+        proc.terminate()
+        stdout, stderr = proc.communicate(timeout=30)
+        self.assert_no_fallback(run, subprocess.CompletedProcess([], proc.returncode, stdout, stderr),
+                                "run was stopped", 124)
+
+    def test_no_fallback_with_under_a_minute_left(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini")
+        out = self.run_script("run", run, "--timeout", "30", FAKE_AGY_FAIL="1")
+        self.assert_no_fallback(run, out, "under 60 s left", 1)
+        self.assertRegex(out.stdout, r"gemini\s+failed\s+exit 1, empty report \(\d+ s\): panel-despatch: agy gave "
+                                     r"no usable review \(exit 1; no JSON result: Error: weekly quota exhausted\)")
+
+    def test_forced_agy_reports_its_failure_instead_of_paying_for_the_api(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini", PANEL_GEMINI_ROUTE="agy")
+        out = self.run_script("run", run, FAKE_AGY_SHAPE="denied")
+        self.assert_no_fallback(run, out, "PANEL_GEMINI_ROUTE=agy", 0)
+        self.assertEqual("Starting review: the plan has", (run / "gemini.agy.out").read_text())
+        self.assertFalse((run / "gemini.out").exists())
+        self.assertRegex(self.run_script("status", run).stdout, r"gemini\s+failed\s+exit 0, empty report")
+
+    def test_no_fallback_without_the_gemini_cli(self):
+        self.fake_agy()
+        (self.bin / "gemini").unlink()
+        run = self.prepare(seats="gemini")
+        self.assert_no_fallback(run, self.run_script("run", run, FAKE_AGY_FAIL="1"), "gemini CLI not on PATH", 1)
+
+    def test_agy_that_cannot_start_falls_back_once(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini")
+        (self.bin / "agy").chmod(0o644)
+        out = self.run_script("run", run)
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("review from gemini\n", (run / "gemini.out").read_text())
+        self.assertEqual("127\n", (run / "gemini.agy.exit").read_text())
+        self.assertIn("(fell back after agy failed: not started: could not start agy:", out.stdout)
+        self.assertEqual(["run"], self.calls("gemini"))
+        (self.log / "gemini.calls").unlink()
+        (self.bin / "agy").chmod(0o755)
+        run = self.prepare(seats="gemini")
+        (self.bin / "agy").chmod(0o644)
+        self.assert_no_fallback(run, self.run_script("run", run, "--timeout", "30"), "under 60 s left", 127)
 
     def test_probe_counts_agy_as_a_gemini_seat(self):
         self.fake_grok()

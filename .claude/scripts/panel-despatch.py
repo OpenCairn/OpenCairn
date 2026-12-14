@@ -32,11 +32,13 @@ Gemini seat routes:
        (default 10) per cent. Model PANEL_AGY_MODEL (default gemini-4-neon-high). Read-only by deny rules passed
        with --settings (agy-ro-settings.json): file writes and edits, shell commands, MCP tools, browser actions, and
        reads of the run directory (agy otherwise reads temp directories as well as its workspace).
-       If the seat ends with no review and at least 60 s remain, run falls back once to the api route and records it.
+       A review counts only from a clean turn (exit 0, status SUCCESS, no error, no denied actions). Without one,
+       run falls back once to the api route and records why, unless run was stopped, under 60 s remain, agy was
+       forced or the gemini CLI is missing: then the seat fails and the route line names the reason.
   api  The Gemini CLI as configured (model.name in ~/.gemini/settings.json), read-only by gemini-ro-policy.toml.
   With agy on PATH but no gemini CLI, agy is used even below the floors or with its usage unreadable, and the
-  route line says so. PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors. A forced route
-  needs its binary on PATH.
+  route line says so. PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors and the fallback
+  to the paid api route. A forced route needs its binary on PATH.
 
 The Claude seat is despatched by the calling harness, not here: prepare prints its one-line prompt, and its report
 goes in claude.out.
@@ -233,7 +235,8 @@ def describe_route(route):
         text = f"agy subscription, {route['model']}"
         q = route.get("quota")
         notes = (["forced"] if route.get("forced") else []) + ([route["only"]] if route.get("only") else []) + \
-                ([f"quota at prepare: weekly {_pct(q['weekly'])}, 5h {_pct(q['5h'])}"] if q else [])
+                ([f"quota at prepare: weekly {_pct(q['weekly'])}, 5h {_pct(q['5h'])}"] if q else []) + \
+                ([f"failed, no fallback: {route['no_fallback']}"] if route.get("no_fallback") else [])
         return text + (f" ({'; '.join(notes)})" if notes else "")
     text = f"gemini CLI, {route.get('model', 'gemini-default')}"
     if route.get("fallback"):
@@ -461,14 +464,30 @@ def cmd_run(args):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: interrupted.append(1))
     deadline = time.monotonic() + args.timeout
-    if route and route["route"] == "agy" and "gemini" not in procs:  # agy could not start
-        _fall_back(run_dir, stem, route, "could not start agy")
+
+    def agy_failed(why):
+        """Falls back once to the gemini CLI, unless run was stopped, too little time is left, agy was forced or the
+        gemini CLI is missing: then the failure stands and says why."""
+        tail = (_read(stem("gemini", "err")) or "").splitlines()[-1:]
+        why += f": {tail[0][:200]}" if tail else ""
+        blocker = ("run was stopped" if interrupted else
+                   f"under {FALLBACK_MIN_SECONDS} s left" if deadline - time.monotonic() < FALLBACK_MIN_SECONDS else
+                   "PANEL_GEMINI_ROUTE=agy" if route.get("forced") else
+                   "gemini CLI not on PATH" if not shutil.which("gemini") else None)
+        if blocker:
+            _no_fallback(run_dir, stem, route, why, blocker)
+            print(f"gemini: agy returned no usable review; no fallback ({blocker})", flush=True)
+            return
+        _fall_back(run_dir, stem, route, why)
+        print("gemini: agy returned no usable review; falling back to the gemini CLI", flush=True)
         start("gemini", _gemini_command(run_dir, state))
+
+    if route and route["route"] == "agy" and "gemini" not in procs:
+        agy_failed("not started")
     while procs:
         for seat in list(procs):
             code = procs[seat].poll()
-            stopped = code is None and (interrupted or time.monotonic() > deadline)
-            if stopped:
+            if code is None and (interrupted or time.monotonic() > deadline):
                 _stop(procs[seat])
                 code = 124
             if code is None:
@@ -478,14 +497,7 @@ def cmd_run(args):
             if seat == "gemini" and route["route"] == "agy":
                 usable, why = _agy_result(stem, code)
                 if not usable:
-                    tail = (_read(stem("gemini", "err")) or "").splitlines()[-1:]
-                    why += f": {tail[0][:200]}" if tail else ""
-                    if not stopped and deadline - time.monotonic() >= FALLBACK_MIN_SECONDS:
-                        _fall_back(run_dir, stem, route, why)
-                        print("gemini: agy returned no usable review; falling back to the gemini CLI", flush=True)
-                        start("gemini", _gemini_command(run_dir, state))
-                    else:
-                        _no_fallback(stem, why)
+                    agy_failed(why)
         if procs:
             time.sleep(0.5)
 
@@ -594,11 +606,13 @@ def _agy_result(stem, code):
     return usable, "; ".join(problems)
 
 
-def _no_fallback(stem, why):
-    """Records an unusable agy result that cannot fall back, so status names it as the seat's failure."""
+def _no_fallback(run_dir, stem, route, why, blocker):
+    """Records an agy failure that cannot fall back, so status names it as the seat's failure."""
     with open(stem("gemini", "err"), "a", encoding="utf-8") as fh:
-        fh.write(f"panel-despatch: agy gave no usable review ({why}); any text it gave is in "
+        fh.write(f"panel-despatch: agy gave no usable review ({why}); no fallback: {blocker}; any text it gave is in "
                  f"{os.path.basename(stem('gemini.agy', 'out'))}\n")
+    route["no_fallback"] = blocker
+    write_route(run_dir, route)
 
 
 def _fall_back(run_dir, stem, route, why):
