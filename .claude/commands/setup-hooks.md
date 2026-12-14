@@ -180,6 +180,7 @@ Resolve the installed `scripts/` directory beside this loaded commands tree. In 
    | `No changes — hooks already in their target state (…)` | Say the settings already match the requested state; no backup was made and nothing changed. |
    | `No changes — no matching hooks for this installation or current config root.` | No matching owned entries remained in those explicit paths; this does not establish absence after an arbitrary config-root migration. |
    | `No settings file at … — nothing to remove.` | Say there were no hooks to remove. |
+   | `Warning: VAULT_PATH is unset …` (guard set, alongside either result above) | Relay it: the vault checks stay off until `VAULT_PATH` is set in the settings `env` block. |
    | Non-zero exit (missing `jq`, usage error, unparseable existing settings, produced-invalid-JSON abort) | Settings are unchanged. Show the script's error line verbatim, state the remedy it implies, and stop — do not retry or hand-edit `settings.json`. |
 
    Whenever the end state is hooks-enabled: **don't assert when they start firing — say how

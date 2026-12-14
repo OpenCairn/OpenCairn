@@ -205,5 +205,27 @@ class HookInstallation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads((cfg / 'settings.json').read_text())['hooks']['PreToolUse'], [])
 
+    def test_guard_wiring_warns_when_vault_path_is_unusable(self):
+        with tempfile.TemporaryDirectory() as d:
+            wire = ROOT / '.claude/scripts/wire-guard-hooks.sh'
+            vault = Path(d) / 'vault'; vault.mkdir()
+            cases = [({}, None, True), ({'VAULT_PATH': str(Path(d) / 'missing')}, None, True),
+                     ({'VAULT_PATH': 'relative/vault'}, None, True),
+                     ({'VAULT_PATH': str(vault)}, None, False),
+                     ({}, {'VAULT_PATH': str(vault)}, False)]
+            for n, (extra, settings_env, warns) in enumerate(cases):
+                cfg = Path(d) / ('cfg%d' % n); cfg.mkdir()
+                if settings_env:
+                    (cfg / 'settings.json').write_text(json.dumps({'env': settings_env}))
+                env = fixture_env(d, cfg)
+                env.pop('VAULT_PATH', None)
+                env.update(extra)
+                result = subprocess.run([str(wire)], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual('vault part of the guard stays inactive' in result.stdout, warns,
+                                 (extra, settings_env, result.stdout))
+                removed = subprocess.run([str(wire), '--remove'], env=env, capture_output=True, text=True)
+                self.assertNotIn('Warning', removed.stdout)
+
 
 if __name__ == '__main__':unittest.main()

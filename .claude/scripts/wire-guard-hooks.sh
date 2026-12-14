@@ -130,7 +130,26 @@ if ! jq -e . "$TMP" >/dev/null 2>&1; then
   exit 1
 fi
 
+# The vault guard reads VAULT_PATH from the hook's environment: the settings env
+# block, else the environment Claude Code was started from. Without a usable
+# value it checks only the Obsidian tools, so say so now rather than let the
+# guard sit silently half-off.
+warn_vault_path() {
+  [ "$MODE" = "add" ] || return 0
+  local raw
+  raw=$(jq -r '.env.VAULT_PATH // empty' "$SETTINGS" 2>/dev/null || true)
+  [ -n "$raw" ] || raw="${VAULT_PATH:-}"
+  case "$raw" in "~"|"~/"*) raw="$HOME${raw#\~}" ;; esac
+  case "$raw" in
+    /*) [ -d "$raw" ] && return 0 ;;
+  esac
+  echo "Warning: VAULT_PATH is unset or not an existing absolute folder (${raw:-unset}), so the" \
+       "vault part of the guard stays inactive and only Obsidian tool writes are refused." \
+       "Set VAULT_PATH in the env block of $SETTINGS to enable it."
+}
+
 if [ "$(jq -S . "$SETTINGS")" = "$(jq -S . "$TMP")" ]; then
+  warn_vault_path
   if [ "$MODE" = "remove" ]; then
     echo "No changes — no matching hooks for this installation or current config root."
   else
@@ -145,6 +164,7 @@ chmod 600 "$TMP"
 mv "$TMP" "$SETTINGS"
 TMP=""
 
+warn_vault_path
 echo "Updated $SETTINGS ($MODE). Backup: $BACKUP"
 echo "--- hooks now: ---"
 jq '.hooks' "$SETTINGS"
