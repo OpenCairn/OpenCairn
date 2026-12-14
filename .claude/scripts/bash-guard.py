@@ -12,8 +12,10 @@ Denies:
     so pkill kills the shell running it;
   - pgrep -f used as a yes/no test (an if/while/until condition, -q, stdout to
     /dev/null, followed by && or ||, inside [ ] or test) for the same reason: it
-    is always true. Also pgrep -f inside a bash -c, sh -c or ssh string unless it
-    lists command lines (-a, -l).
+    is always true. Also pgrep -f inside a bash -c, sh -c or ssh string that keeps
+    its shell alive (a list, pipeline or loop) unless it lists command lines (-a,
+    -l). A lone command sent over ssh passes: the remote shell execs it, and the
+    Bash tool's shell is on another host.
 Warns (never blocks):
   - other pgrep -f uses, for the same self-match reason;
   - rg patterns containing \\|, which ripgrep reads as a literal pipe.
@@ -163,11 +165,26 @@ def filtered(cmd, argv):
             argv[-1] in ('pgrep', 'pkill', '[p]grep'))
 
 
-def scan(command, whole, nested=False, depth=0):
+def compound(items):
+    """True when a nested command string keeps its shell alive around its commands. A shell
+    started with -c (as sshd starts one) execs a lone simple command, so only a list, a
+    pipeline, a subshell or a loop leaves a shell whose command line holds the pattern."""
+    cmds = [c for c in items if not isinstance(c, str)]
+    return (len(cmds) > 1 or len(cmds) < len(items) or any(c.cond for c in cmds)
+            or any(c.sep in ('&', '|', '|&') for c in cmds))
+
+
+LOOP = re.compile(r'(?:^|[\s;&|(])(for|select|while|until)\s')
+
+
+def scan(command, whole, nested=False, depth=0, remote=False):
+    """remote: the command runs on another host (ssh), where the Bash tool's shell is not."""
     denies, warns = [], []
     if depth > 4:
         return denies, warns
-    for cmd in sh.commands(command, nested=nested):
+    items = sh.commands(command, nested=nested)
+    lasting = nested and (compound(items) or bool(LOOP.search(command)))
+    for cmd in items:
         if isinstance(cmd, str):
             continue
         words = cmd.words
@@ -192,6 +209,8 @@ def scan(command, whole, nested=False, depth=0):
             shown = repr(pattern) if pattern else ''
             if not full or bracketed(pattern, whole, every=prog == 'pgrep'):
                 continue
+            if remote and not lasting:
+                continue  # no shell on that host holds the pattern
             if prog == 'pkill':
                 # The Bash tool's shell dies before any warning could arrive.
                 denies.append(MSG_PGREP % (prog, shown))
@@ -201,7 +220,7 @@ def scan(command, whole, nested=False, depth=0):
             # A yes/no test is always true: the shell running it matches.
             tested = (cmd.cond or quiet(argv) or cmd.stdout_discarded()
                       or cmd.sep in ('&&', '||'))
-            if tested or (cmd.nested and not listing(argv)):
+            if tested or (lasting and not listing(argv)):
                 denies.append(MSG_PGREP % (prog, shown))
             else:
                 warns.append(WARN_PGREP % prog)
@@ -211,13 +230,13 @@ def scan(command, whole, nested=False, depth=0):
             if not fixed and any(grep_style_alternation(a) for a in argv[1:]):
                 warns.append(WARN_RG)
         elif prog in SHELLS and sh.shell_c_body(argv[1:]) is not None:
-            d, w = scan(sh.shell_c_body(argv[1:]), whole, True, depth + 1)
+            d, w = scan(sh.shell_c_body(argv[1:]), whole, True, depth + 1, remote)
             denies += d
             warns += w
         elif prog == 'ssh':
             _, operands = sh.options_and_operands(argv[1:], SSH_VALUE, stop_at_operand=True)
             if len(operands) > 1:
-                d, w = scan(' '.join(operands[1:]), whole, True, depth + 1)
+                d, w = scan(' '.join(operands[1:]), whole, True, depth + 1, True)
                 denies += d
                 warns += w
     return denies, warns

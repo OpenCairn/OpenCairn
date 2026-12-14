@@ -103,6 +103,25 @@ class BashGuard(unittest.TestCase):
         # The bracket only helps while the plain text stays out of the command line.
         self.denied("pgrep -f '[r]sync -a' || rsync -a src dst", msg)
 
+    def test_nested_pgrep_is_judged_by_the_shell_that_holds_it(self):
+        msg = 'matches its own shell'
+        # A lone remote command is exec'd: no shell on that host holds the pattern.
+        self.passed("ssh host 'pgrep -f backup'")
+        self.passed("ssh host 'pgrep -f backup >/dev/null'")
+        self.passed("ssh host 'pkill -f \"run_pilot.sh trials\"'")
+        self.denied("ssh host 'pgrep -f backup | head -1'", msg)
+        self.denied("ssh host 'for i in 1 2; do pgrep -f backup; done'", msg)
+        self.warned("ssh host 'pgrep -af backup; uptime'", 'pgrep -f')
+        # bash -c runs locally, under the Bash tool's shell, which holds the pattern too.
+        self.denied("bash -c 'pkill -f worker'", msg)
+        self.denied("bash -c 'pgrep -f worker >/dev/null'", msg)
+        self.denied("bash -c 'pgrep -f worker; echo done'", msg)
+        self.warned("bash -c 'pgrep -f worker'", 'pgrep -f')
+        # Without -a, pgrep prints bare PIDs, so grep -v pgrep filters nothing.
+        self.denied('while pgrep -f worker | grep -v pgrep; do sleep 1; done', msg)
+        self.denied("while pgrep -f '^.*worker' >/dev/null; do sleep 1; done", msg)
+        self.passed('while pgrep -af worker | grep -v pgrep >/dev/null; do sleep 1; done')
+
     def test_safe_pgrep_forms_pass_and_others_warn(self):
         self.passed("while pgrep -f '[r]sync -a --partial' >/dev/null; do sleep 20; done")
         self.passed('while kill -0 "$pid" 2>/dev/null; do sleep 5; done')
