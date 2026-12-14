@@ -30,7 +30,8 @@ Gemini seat routes:
   agy  The Antigravity CLI on its subscription quota: used when agy is on PATH, `agy usage` parses, and the Gemini
        weekly and five-hour quota remaining are at or above PANEL_AGY_MIN_WEEKLY (default 25) and PANEL_AGY_MIN_5H
        (default 10) per cent. Model PANEL_AGY_MODEL (default gemini-4-neon-high). Read-only by deny rules passed
-       with --settings (agy-ro-settings.json): file writes and edits, shell commands, MCP tools and browser actions.
+       with --settings (agy-ro-settings.json): file writes and edits, shell commands, MCP tools, browser actions, and
+       reads of the run directory (agy otherwise reads temp directories as well as its workspace).
        If the seat ends with no review and at least 60 s remain, run falls back once to the api route and records it.
   api  The Gemini CLI as configured (model.name in ~/.gemini/settings.json), read-only by gemini-ro-policy.toml.
   PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors but still needs agy on PATH.
@@ -46,8 +47,10 @@ Run directory files:
   gemini-ro-policy.toml, agy-ro-settings.json   the read-only rules for each Gemini route
   gemini.route        the Gemini route decision (JSON); gemini.model is its model as one token, e.g. name(agy)
   <seat>.out .err .exit .time   written by run; gemini.sessions holds the tail of the gemini session list, or the
-                      agy conversation id; on the agy route gemini.json is agy's raw output and agy/ holds the
-                      brief copy it reads; after a fallback the agy attempt's files are gemini.agy.*
+                      agy conversation id; on the agy route gemini.json is agy's raw output, and the brief copy it
+                      reads is in a temp directory of its own (brief_dir in gemini.route), outside the run
+                      directory; an unusable agy review's text, and after a fallback all the agy attempt's files,
+                      are gemini.agy.*
 
 Exit status: 0 ok; 2 usage or preparation error; 3 a seat did not return, the Codex profile check failed or a
 target changed (run ignores the Claude seat, which is usually still working; status counts it).
@@ -73,7 +76,8 @@ SEATS = ("claude", "gemini", "codex", "grok")
 CLI_SEATS = ("gemini", "codex", "grok")
 POLICY = '[[rule]]\ntoolName = ["write_file", "replace", "run_shell_command"]\ndecision = "deny"\npriority = 100\n'
 # agy maps edit_file to the write_file permission; run_command to command (or unsandboxed under --sandbox).
-AGY_RO_SETTINGS = {"permissions": {"deny": ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]}}
+# agy_settings() adds a read_file deny for the run directory, which agy could otherwise read as a temp directory.
+AGY_RO_DENY = ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]
 AGY_MODEL, AGY_MIN_WEEKLY, AGY_MIN_5H = "gemini-4-neon-high", 25.0, 10.0
 FALLBACK_MIN_SECONDS = 60
 FRESH_PROMPT = "Follow the instructions in the piped input exactly."
@@ -227,6 +231,13 @@ def describe_route(route):
     return text + (f" (agy skipped: {route['skipped']})" if route.get("skipped") else "")
 
 
+def agy_settings(run_dir):
+    """The agy seat's session-only settings: the read-only denies plus the run directory, which holds the other
+    seats' reports and sits in a temp directory agy may otherwise read."""
+    dirs = sorted({os.path.abspath(run_dir), os.path.realpath(run_dir)})
+    return {"permissions": {"deny": AGY_RO_DENY + [f"read_file({d})" for d in dirs]}}
+
+
 def write_route(run_dir, route):
     with open(os.path.join(run_dir, "gemini.route"), "w", encoding="utf-8") as fh:
         json.dump(route, fh, indent=1)
@@ -315,7 +326,7 @@ def cmd_prepare(args):
         with open(os.path.join(run_dir, "gemini-ro-policy.toml"), "w", encoding="utf-8") as fh:
             fh.write(POLICY)
         with open(os.path.join(run_dir, "agy-ro-settings.json"), "w", encoding="utf-8") as fh:
-            json.dump(AGY_RO_SETTINGS, fh)
+            json.dump(agy_settings(run_dir), fh)
         if "gemini" in seats:
             write_route(run_dir, route)
 
@@ -407,7 +418,7 @@ def cmd_run(args):
     route = read_route(run_dir) if "gemini" in seats else None
     commands = {}  # seat: (command, file piped to stdin or None, extension stdout is written to)
     if "gemini" in seats:
-        commands["gemini"] = (_agy_command(run_dir, state, args.timeout) if route["route"] == "agy"
+        commands["gemini"] = (_agy_command(run_dir, state, route, args.timeout) if route["route"] == "agy"
                               else _gemini_command(run_dir, state))
     if "codex" in seats:
         cmd = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
@@ -470,7 +481,8 @@ def cmd_run(args):
 
     if route and route["route"] == "agy":
         conv = _read(stem("gemini", "sessions"))
-        print(f"gemini conversation: {conv} (agy; resume with --conversation from {root})" if conv else
+        print(f"gemini conversation: {conv} (agy; resume with --conversation from {root}; brief directory "
+              f"{route.get('brief_dir')})" if conv else
               f"gemini conversation: not found in {stem('gemini', 'json')}")
     if route and route["route"] == "api" and not interrupted and _read(stem("gemini", "exit")) == "0":
         try:
@@ -516,14 +528,14 @@ def _gemini_command(run_dir, state):
     return cmd, state["brief"], "out"
 
 
-def _agy_command(run_dir, state, timeout):
-    """agy reads no stdin once given a prompt, so it reads a copy of the brief from a directory of its own:
-    adding the run directory to its workspace would expose the other seats' reports."""
-    inbox = os.path.join(run_dir, "agy")
-    os.makedirs(inbox, exist_ok=True)
+def _agy_command(run_dir, state, route, timeout):
+    """agy reads no stdin once given a prompt, so it reads a copy of the brief from a temp directory of its own,
+    outside the run directory that its settings deny. Records that directory as brief_dir in gemini.route."""
+    inbox = tempfile.mkdtemp(prefix="panel-agy.")
     brief = os.path.join(inbox, "brief.md")
     shutil.copyfile(state["brief"], brief)
-    route = read_route(run_dir)
+    route["brief_dir"] = inbox
+    write_route(run_dir, route)
     prompt = (f"Your brief is the file {brief}. Read it in full, paging to the end, and follow it exactly as your "
               "instructions. Your final message is your review.")
     cmd = ["agy", f"--print={prompt}", "--model", route["model"], "--sandbox", "--disable-slash-commands",

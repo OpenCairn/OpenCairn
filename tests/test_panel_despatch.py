@@ -321,11 +321,16 @@ class PanelDespatch(unittest.TestCase):
         self.assertNotIn("--dangerously-skip-permissions", args)
         self.assertEqual("gemini-4-neon-high", args[args.index("--model") + 1])
         self.assertEqual("600s", args[args.index("--print-timeout") + 1])
+        self.assertEqual("json", args[args.index("--output-format") + 1])
         settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
-        for rule in ("write_file(*)", "command(*)", "mcp(*)"):
+        for rule in ("write_file(*)", "command(*)", "mcp(*)", "execute_url(*)", f"read_file({run})"):
             self.assertIn(rule, settings["permissions"]["deny"])
         added = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
-        self.assertEqual([str(run / "agy"), str(self.home)], added)  # never the run directory itself
+        brief_dir = Path(self.route_of(run)["brief_dir"])
+        self.assertEqual([str(brief_dir), str(self.home)], added)
+        self.assertNotEqual(run, brief_dir.parent)  # the brief copy is outside the run directory
+        self.assertNotIn(str(run), next(a for a in args if a.startswith("--print=")))
+        self.assertIn(f"brief directory {brief_dir}", out.stdout)
         self.assertEqual((run / "brief.md").read_text(), (self.log / "agy.brief").read_text())
         self.assertEqual(str(self.work), (self.log / "agy.cwd").read_text().strip())
         self.assertEqual("", (self.log / "agy.stdin").read_text())
