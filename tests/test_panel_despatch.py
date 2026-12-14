@@ -83,6 +83,10 @@ if shape == "denied":  # a read it could not ask about headless cut the turn sho
     result.update(response="Starting review: the plan has", denied_actions=[{"action": "read_file"}])
 elif shape == "empty":
     result.update(response="")
+elif shape == "status":
+    result.update(status="ERROR", response="partial")
+elif shape == "error":
+    result.update(response="partial", error="print timeout after 6s with the turn still in progress")
 elif shape == "exit":
     result.update(response="half a review"); code = 2
 print(json.dumps(result))
@@ -439,6 +443,22 @@ class PanelDespatch(unittest.TestCase):
 
     def test_a_response_with_a_failing_exit_is_not_a_review(self):
         self.assert_fell_back_from("exit", "exit 2", "half a review")
+
+    def test_a_response_with_an_error_status_or_field_is_not_a_review(self):
+        self.assert_fell_back_from("status", "status ERROR", "partial")
+        for name in ("agy", "gemini"):
+            (self.log / f"{name}.calls").unlink()
+        self.assert_fell_back_from("error", "error print timeout after 6s with the turn still in progress", "partial")
+
+    def test_agy_timeout_is_recorded_without_a_fallback(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini")
+        out = self.run_script("run", run, "--timeout", "1", FAKE_AGY_SLEEP="1")
+        self.assertEqual(3, out.returncode)
+        self.assertEqual("124\n", (run / "gemini.exit").read_text())
+        self.assertRegex(out.stdout, r"gemini\s+failed\s+timed out")
+        self.assertFalse((self.log / "gemini.args").exists())
+        self.assertFalse((run / "gemini.agy.exit").exists())
 
     def assert_no_fallback(self, run, out, blocker, exit_code):
         self.assertEqual(3, out.returncode, out.stdout + out.stderr)
