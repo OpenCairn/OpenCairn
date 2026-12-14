@@ -98,7 +98,7 @@ The brief must contain:
 
 **Despatch (single message, concurrent calls), per §10:** the Claude seat through the Agent tool (`subagent_type: read-only-reviewer`, `model: fable`, `effort: xhigh`) with the one-line prompt `prepare` prints, which points the seat at `<run-dir>/brief.md`, and `panel-despatch.py run "<run-dir>"` through Bash with `timeout: 1500000` passed as a **Bash-tool argument**, not a shell flag — the default 120s is far shorter than a review and the runner won't intuit it from prose alone. If the harness moves the call to the background, wait for it to finish before collecting. Print the run directory in visible text; the seat files there, not this transcript, are the per-seat record the run leaves behind. When the Agent returns, write its final message verbatim to `<run-dir>/claude.out` with the Write tool.
 
-Surface each reviewer's session handle in visible text — the Agent id, and the Codex session id and Gemini session rows that `run` prints — because a Phase 4 panel re-audit resumes from them. Grok has no session handle: a re-audit replays it from the sources listed in `<run-dir>/packet.json`.
+Surface each reviewer's session handle in visible text — the Agent id, and the Codex session id and Gemini session rows (or agy conversation id) that `run` prints — because a Phase 4 panel re-audit resumes from them. Grok has no session handle: a re-audit replays it from the sources listed in `<run-dir>/packet.json`.
 
 **Integrity check (rules in `second-opinion.md` Phase 2A step 6).** After the panel returns and before Phase 3, run `panel-despatch.py status "<run-dir>"`: it lists every seat as returned, failed, running, missing or pending and re-hashes each target against the baseline. Restore a change a reviewer reports making from the baseline copy (never `git checkout -- <file>`, which also discards pre-existing working-tree edits), leave an unattributed change in place and surface its diff for the user, and compare any "proposes text that already exists" finding against the baseline copy, not the working tree.
 
@@ -168,7 +168,7 @@ Theory vs. reality. Can you verify it runs?
 
 ### Phase 3: Report Findings
 
-1. **State the audit scope and the panel composition** at the top of the report — what was audited, any boundaries (e.g., "Auditing `src/auth/` only, not the calling code"), and which reviewers ran (e.g., "Panel: Claude + Gemini; Codex unavailable"), and the run directory holding the seat files (`<seat>.out` per seat that ran).
+1. **State the audit scope and the panel composition** at the top of the report — what was audited, any boundaries (e.g., "Auditing `src/auth/` only, not the calling code"), and which reviewers ran, with the Gemini route from `status`'s `gemini:` line (e.g., "Panel: Claude + Gemini (agy subscription, gemini-4-neon-high); Codex unavailable"), and the run directory holding the seat files (`<seat>.out` per seat that ran).
 
 2. **Present findings by layer**, not as a flat list. Layer orders the report because a finding at a lower-numbered layer can moot everything beneath it: "wrong problem" (Layer 0) comes before "wrong approach" (Layer 1), which comes before implementation bugs (Layer 4).
 
