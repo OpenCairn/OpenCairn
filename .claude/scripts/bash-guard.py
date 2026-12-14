@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""PreToolUse guard on Bash for shell mistakes that written rules failed to stop.
+
+Denies:
+  - a --replace-whole (or --move / --delete-section) hash computed inline, as in
+    --replace-whole "$(sha256sum f | cut -d' ' -f1)": the hash then describes the
+    file at write time, not the version you read, so the stale-read check never fires;
+  - whole-tree staging: git add -A / --all / -u / . without explicit paths, and
+    git commit -a, which sweep other sessions' work into your commit;
+  - pgrep -f / pkill -f as a while/until condition, or inside a bash -c, sh -c or
+    ssh command string: the shell's own command line contains the pattern, so the
+    loop never ends or pkill kills the shell running it.
+Warns (never blocks):
+  - other pgrep -f / pkill -f uses, for the same self-match reason;
+  - rg patterns containing \\|, which ripgrep reads as a literal pipe.
+
+Commands typed by the user in their own terminal never reach this hook, so
+instructions printed for the user are unaffected. Anything it cannot read
+passes. Output follows the PreToolUse contract: deny -> permissionDecision
+"deny" with a reason; warning -> additionalContext; otherwise nothing.
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import guard_shell as sh  # noqa: E402
+
+HASH_TOOL = re.compile(r'(?:^|[\s|;&(])(sha\d+sum|shasum|b2sum|b3sum|md5sum|openssl\s+(dgst|sha\d+))\b|hashlib')
+# grep's word\|word habit reads as attempted alternation. A pattern that already uses a
+# bare | for alternation, or matches a wikilink ([[note\|alias]]) or a table row
+# (^\| , \S*\|, a spaced \|), wants the literal pipe, so it gets no note.
+ALTERNATION_INTENT = re.compile(r'[\w)]\\\|[\w(]')
+
+
+def grep_style_alternation(pattern):
+    if '[[' in pattern.replace('\\[', '[') or re.search(r'(?<!\\)\|', pattern.replace('\\\\', '')):
+        return False
+    return bool(ALTERNATION_INTENT.search(pattern))
+CAS_ARG = {'--replace-whole': 1, '--move': 2, '--delete-section': 2}
+SHELLS = {'bash', 'sh', 'zsh', 'dash'}
+SSH_VALUE = {'-p', '-i', '-l', '-o', '-F', '-J', '-L', '-R', '-D', '-W', '-b', '-c', '-E', '-e',
+             '-m', '-O', '-Q', '-S', '-w', '-B', '-I'}
+PGREP_VALUE = {'-d', '--delimiter', '-g', '--pgroup', '-G', '--group', '-P', '--parent', '-s',
+               '--session', '-t', '--terminal', '-u', '--euid', '-U', '--uid', '-F', '--pidfile',
+               '--ns', '--nslist', '--signal', '-r', '--runstates', '--cgroup', '-q', '--queue'}
+GIT_GLOBAL_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
+                    '--config-env', '--super-prefix'}
+WHOLE_TREE = {'.', './', ':/', ':', ':(top)', ':/:'}
+COMMIT_SHORT_VALUE = set('mFCct')
+
+MSG_HASH = ('Pass a literal hash to %s. A hash computed inside the same command describes the '
+            'file as it is at write time, not the version you read, so the stale-read check can '
+            'never fire. Hash the file when you read it (sha256sum, or the "Section sha256" '
+            'line --show-section prints), then pass that literal value; on exit 2 re-read and rebuild.')
+MSG_STAGE = ('Stage only your own paths: git add -- <path> ... and git commit --only -- <path> ... '
+             '(%s stages the whole tree and sweeps other sessions\' in-flight work into your commit). '
+             'Rules: _shared-rules.md section 21.')
+MSG_PGREP = ('%s -f %s matches its own shell: the command line of the shell running it contains '
+             'the pattern, so a wait loop never ends and pkill kills the shell. Use the bracket '
+             'trick (pgrep -f \'[r]sync ...\', and keep the unbracketed text out of the rest of the '
+             'command) or wait on a PID: while kill -0 "$pid" 2>/dev/null; do sleep 5; done.')
+WARN_PGREP = ('Note: %s -f also matches the Bash tool\'s own shell, whose command line contains '
+              'the pattern; bracket one character (\'[r]sync\') or use a PID.')
+WARN_RG = ('Note: in ripgrep, \\| matches a literal pipe character; use | (unescaped) for '
+           'alternation.')
+
+
+def git_findings(argv):
+    i = 1
+    while i < len(argv) and argv[i].startswith('-'):
+        i += 2 if argv[i] in GIT_GLOBAL_VALUE else 1
+    if i >= len(argv):
+        return None
+    sub, rest = argv[i], argv[i + 1:]
+    if sub == 'add':
+        if any(a.startswith('--pathspec-from-file') for a in rest):
+            return None
+        opts, paths = sh.options_and_operands(rest, {'--chmod'})
+        if {'-N', '--intent-to-add', '-n', '--dry-run'} & set(opts):
+            return None
+        broad = [o for o in opts if o in ('-A', '--all', '-u', '--update', '--no-ignore-removal')
+                 or re.fullmatch(r'-[a-zA-Z]*[Au][a-zA-Z]*', o)]
+        if (broad and not paths) or (paths and all(p in WHOLE_TREE for p in paths)):
+            return MSG_STAGE % ('git add ' + ' '.join(broad + paths))
+    elif sub == 'commit':
+        opts, _ = sh.options_and_operands(rest, {'-m', '-F', '-C', '-c', '-t', '--message',
+                                                  '--file', '--reuse-message', '--template'})
+        for o in opts:
+            if o == '--all':
+                return MSG_STAGE % 'git commit --all'
+            if re.fullmatch(r'-[a-zA-Z]+', o):
+                for ch in o[1:]:
+                    if ch in COMMIT_SHORT_VALUE:
+                        break
+                    if ch == 'a':
+                        return MSG_STAGE % ('git commit ' + o)
+    return None
+
+
+def pgrep_pattern(args):
+    """(uses -f, pattern) for a pgrep/pkill argument list."""
+    full, pattern, i = False, None, 0
+    while i < len(args):
+        a = args[i]
+        if a == '--':
+            pattern = pattern or (args[i + 1] if i + 1 < len(args) else None)
+            break
+        if a.startswith('--'):
+            full = full or a == '--full'
+            i += 2 if a in PGREP_VALUE else 1
+            continue
+        if a.startswith('-') and len(a) > 1:
+            if re.fullmatch(r'-[a-zA-Z]*f[a-zA-Z]*', a):
+                full = True
+            i += 2 if a in PGREP_VALUE else 1
+            continue
+        if pattern is None:
+            pattern = a
+        i += 1
+    return full, pattern
+
+
+def bracketed(pattern, whole):
+    """True when the pattern cannot match the shell's own command line."""
+    if pattern and pattern.startswith('^') and not re.match(r'\^\(?(/\S*/)?(ba|z|da)?sh\b', pattern):
+        return True  # anchored: the shell's line starts with the shell's name
+    if pattern in ('.', '.*', '^'):
+        return True  # deliberately every process
+    if not pattern or not re.search(r'\[[^\]]+\]', pattern):
+        return False
+    plain = re.sub(r'\[([^\]^])\]', r'\1', pattern)
+    return plain == pattern or plain not in whole
+
+
+def filtered(cmd):
+    """pgrep ... | grep -v pgrep drops the self-match, because the shell line names pgrep too."""
+    nxt = cmd.pipe
+    if nxt is None:
+        return False
+    argv = [w.text for w in sh.peel(nxt.words)[1]]
+    return (len(argv) > 2 and os.path.basename(argv[0]) in ('grep', 'rg') and
+            any(re.fullmatch(r'-[a-zA-Z]*v[a-zA-Z]*', a) for a in argv[1:-1]) and
+            argv[-1] in ('pgrep', 'pkill', '[p]grep'))
+
+
+def scan(command, whole, nested=False, depth=0):
+    denies, warns = [], []
+    if depth > 4:
+        return denies, warns
+    for cmd in sh.commands(command, nested=nested):
+        if isinstance(cmd, str):
+            continue
+        words = cmd.words
+        for k, w in enumerate(words):
+            span = CAS_ARG.get(w.text)
+            if span and k + span < len(words):
+                arg = words[k + span]
+                inner = ' '.join(arg.subs)
+                if arg.subs and (HASH_TOOL.search(inner) or '--show-section' in inner):
+                    denies.append(MSG_HASH % w.text)
+        _, argv_words = sh.peel(words)
+        argv = [w.text for w in argv_words]
+        if not argv:
+            continue
+        prog = os.path.basename(argv[0])
+        if prog == 'git':
+            reason = git_findings(argv)
+            if reason:
+                denies.append(reason)
+        elif prog in ('pgrep', 'pkill'):
+            full, pattern = pgrep_pattern(argv[1:])
+            if full and not bracketed(pattern, whole) and not filtered(cmd):
+                shown = repr(pattern) if pattern else ''
+                listing = prog == 'pgrep' and any(re.fullmatch(r'-[a-zA-Z]*[al][a-zA-Z]*', a)
+                                                  or a in ('--list-full', '--list-name')
+                                                  for a in argv[1:])
+                if cmd.cond or (cmd.nested and not listing):
+                    denies.append(MSG_PGREP % (prog, shown))
+                else:
+                    warns.append(WARN_PGREP % prog)
+        elif prog == 'rg':
+            fixed = any(a in ('-F', '--fixed-strings') or re.fullmatch(r'-[a-zA-Z]*F[a-zA-Z]*', a)
+                        for a in argv[1:])
+            if not fixed and any(grep_style_alternation(a) for a in argv[1:]):
+                warns.append(WARN_RG)
+        elif prog in SHELLS and '-c' in argv[1:]:
+            i = argv.index('-c')
+            if i + 1 < len(argv):
+                d, w = scan(argv[i + 1], whole, True, depth + 1)
+                denies += d
+                warns += w
+        elif prog == 'ssh':
+            _, operands = sh.options_and_operands(argv[1:], SSH_VALUE, stop_at_operand=True)
+            if len(operands) > 1:
+                d, w = scan(' '.join(operands[1:]), whole, True, depth + 1)
+                denies += d
+                warns += w
+    return denies, warns
+
+
+def check(event):
+    if event.get('hook_event_name', 'PreToolUse') != 'PreToolUse' or event.get('tool_name') != 'Bash':
+        return None
+    command = (event.get('tool_input') or {}).get('command')
+    if not isinstance(command, str):
+        return None
+    try:
+        denies, warns = scan(command, command)
+    except (sh.ParseError, RecursionError):
+        return None
+    unique = lambda items: list(dict.fromkeys(items))  # noqa: E731
+    if denies:
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                       'permissionDecisionReason': ' '.join(unique(denies))}}
+    if warns:
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+                                       'additionalContext': ' '.join(unique(warns))}}
+    return None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        out = check(event) if isinstance(event, dict) else None
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
+        return 0
+    if out:
+        print(json.dumps(out))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
