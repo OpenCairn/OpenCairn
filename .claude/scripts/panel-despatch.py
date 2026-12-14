@@ -50,7 +50,8 @@ Run directory files:
   despatch.json       seats, roots and baselined targets for run and status
   baseline/           flat-named copies of the targets plus SHA256SUMS
   gemini-ro-policy.toml, agy-ro-settings.json   the read-only rules for each Gemini route
-  gemini.route        the Gemini route decision (JSON); gemini.model is its model as one token, e.g. name(agy)
+  gemini.route        the Gemini route decision (JSON); gemini.model is its model as one token, name(agy) on the
+                      agy route and the bare name on the gemini CLI route
   <seat>.out .err .exit .time   written by run; gemini.sessions holds the tail of the gemini session list, or the
                       agy conversation id; on the agy route gemini.json is agy's raw output, and the brief copy it
                       reads is in a temp directory of its own (brief_dir in gemini.route), outside the run
@@ -211,11 +212,11 @@ def choose_gemini_route():
     if forced == "api":
         if not has_gemini:
             die("PANEL_GEMINI_ROUTE=api but gemini is not on PATH")
-        return dict(api, skipped="PANEL_GEMINI_ROUTE=api")
+        return dict(api, skipped="PANEL_GEMINI_ROUTE=api") if shutil.which("agy") else api
     if not shutil.which("agy"):
         if forced == "agy":
             die("PANEL_GEMINI_ROUTE=agy but agy is not on PATH")
-        return dict(api, skipped="agy not on PATH")
+        return api  # no note: without agy installed, nothing was skipped
     quota = _agy_quota()
     agy = {"route": "agy", "model": os.environ.get("PANEL_AGY_MODEL", "").strip() or AGY_MODEL, "quota": quota}
     if forced == "agy":
@@ -260,7 +261,7 @@ def write_route(run_dir, route):
     with open(os.path.join(run_dir, "gemini.route"), "w", encoding="utf-8") as fh:
         json.dump(route, fh, indent=1)
     with open(os.path.join(run_dir, "gemini.model"), "w", encoding="utf-8") as fh:
-        fh.write(f"{route['model']}({route['route']})\n")
+        fh.write(f"{route['model']}(agy)\n" if route["route"] == "agy" else f"{route['model']}\n")
 
 
 def read_route(run_dir):

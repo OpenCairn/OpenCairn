@@ -349,7 +349,7 @@ class PanelDespatch(unittest.TestCase):
         self.fake_agy()
         run = self.prepare(seats="gemini", FAKE_WEEKLY="0.18")
         self.assertEqual("api", self.route_of(run)["route"])
-        self.assertEqual("gemini-test-pro(api)\n", (run / "gemini.model").read_text())
+        self.assertEqual("gemini-test-pro\n", (run / "gemini.model").read_text())
         self.assertIn("gemini: gemini CLI, gemini-test-pro (agy skipped: weekly 18% < 25%)", self.prepared)
         run = self.prepare(seats="gemini", FAKE_5H="0.05")
         self.assertIn("(agy skipped: 5h 5% < 10%)", self.prepared)
@@ -383,8 +383,11 @@ class PanelDespatch(unittest.TestCase):
 
     def test_api_route_when_agy_is_missing_or_its_usage_unreadable(self):
         run = self.prepare(seats="gemini")
-        self.assertIn("(agy skipped: agy not on PATH)", self.prepared)
+        self.assertIn("gemini: gemini CLI, gemini-test-pro\n", self.prepared)  # no agy note for users without it
+        self.assertEqual("gemini-test-pro\n", (run / "gemini.model").read_text())
         self.assertEqual("api", self.route_of(run)["route"])
+        self.prepare(seats="gemini", PANEL_GEMINI_ROUTE="api")
+        self.assertIn("gemini: gemini CLI, gemini-test-pro\n", self.prepared)
         self.fake_agy()
         run = self.prepare(seats="gemini", FAKE_USAGE="garbage")
         self.assertIn("(agy skipped: agy usage unreadable)", self.prepared)
@@ -428,7 +431,7 @@ class PanelDespatch(unittest.TestCase):
         self.assertEqual("review from gemini\n", (run / "gemini.out").read_text())
         self.assertEqual("1\n", (run / "gemini.agy.exit").read_text())
         self.assertIn("quota exhausted", (run / "gemini.agy.err").read_text())
-        self.assertEqual("gemini-test-pro(api)\n", (run / "gemini.model").read_text())
+        self.assertEqual("gemini-test-pro\n", (run / "gemini.model").read_text())
         why = "gemini: gemini CLI, gemini-test-pro (fell back after agy failed: exit 1; no JSON result: " \
               "Error: weekly quota exhausted)"
         self.assertIn(why, out.stdout)
