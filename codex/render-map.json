@@ -196,7 +196,7 @@
     "second-opinion": {
       "source": ".claude/commands/second-opinion.md",
       "render": "codex/skills/second-opinion/SKILL.md",
-      "source_sha256": "8f3c21a201f1d95a75b6f904643af7a4472569f95593c2790e17bae5252ff00b",
+      "source_sha256": "ca939debcf68de043b73513cdc4da03f4667c80ca5700722bb40f03a8be2c13a",
       "render_sha256": "3736691d9a7cb53e77e6d797651d11e2bff5f009518c6c3fc0fdc1854150a854"
     },
     "set-project-status": {
@@ -280,7 +280,7 @@
     "_shared-rules-reviewer": {
       "source": ".claude/commands/_shared-rules-reviewer.md",
       "render": "codex/skills/_shared-rules-reviewer.md",
-      "source_sha256": "aae175c47f44c68e12f40ce6533b3cb2ee80f5241c1f51d4e52ee7322214ca27",
+      "source_sha256": "7312cd9c7b188d8aeb1c201309d1cf263f025da8909a062c106531eca1444fa4",
       "render_sha256": "a2e228a6ee7933da95c8ac69f4ba92d12d2a9b699316733dd604f93a385c5d96"
     },
     "_shared-rules-content": {
