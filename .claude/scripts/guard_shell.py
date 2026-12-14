@@ -281,8 +281,10 @@ def tokenize(s):
 
 
 def commands(s, nested=False, cond=False):
-    """Yield Command objects in execution order, plus 'push'/'pop' markers for subshell
-    parentheses. Commands inside $(...), backticks and <(...) come before their host."""
+    """Yield Command objects in execution order, plus 'push'/'pop' markers around each
+    subshell: ( ... ), $(...), backticks and <(...). A consumer saves its working directory
+    and variables at 'push' and restores them at 'pop'. Commands inside a substitution
+    come before their host."""
     out = []
     cur = Command(cond, nested)
     redirect = None
@@ -293,7 +295,10 @@ def commands(s, nested=False, cond=False):
         if cur.words or cur.redirs:
             for w in cur.words + [r[1] for r in cur.redirs]:
                 for inner in w.subs:
+                    # A substitution runs in a subshell: its cd and assignments stay there.
+                    out.append('push')
                     out.extend(commands(inner, nested, cur.cond))
+                    out.append('pop')
             if piped is not None:
                 piped.pipe = cur
             piped = None
@@ -381,6 +386,32 @@ def peel(words):
                 continue
             break
     return assigns, words[i:]
+
+
+SHELL_VALUE = {'-o', '+o', '-O', '+O', '--rcfile', '--init-file'}
+
+
+def shell_c_body(args):
+    """The command string of bash/sh -c (also -lc, -ec and other clusters holding c), or None."""
+    seen_c = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in SHELL_VALUE:
+            i += 2
+            continue
+        if a == '--':
+            i += 1
+            continue
+        if re.fullmatch(r'[-+][a-zA-Z]+', a):
+            seen_c = seen_c or (a[0] == '-' and 'c' in a)
+            i += 1
+            continue
+        if a.startswith('--'):
+            i += 1
+            continue
+        return a if seen_c else None
+    return None
 
 
 def options_and_operands(args, takes_value=(), stop_at_operand=False):

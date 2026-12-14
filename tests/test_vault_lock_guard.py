@@ -140,6 +140,21 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied('cd "$VAULT_PATH" && echo x > Notes/a.md')
         self.bash_denied("bash -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
 
+    def test_subshell_cd_and_assignments_stay_in_the_subshell(self):
+        self.bash_denied('cd "$VAULT_PATH"; here=$(cd /tmp && pwd); echo x > a.md')
+        self.bash_passed('cd /tmp; here=$(cd "$VAULT_PATH" && pwd); echo x > out.md')
+        self.bash_passed('cd /tmp; x=`cd "$VAULT_PATH"`; echo x > out.md')
+        self.bash_passed("cd /tmp; bash -c 'cd \"$VAULT_PATH\"'; echo x > out.md")
+        self.bash_denied("cd \"$VAULT_PATH\"; bash -c 'cd /tmp'; echo x > a.md")
+        self.bash_passed('(D="$VAULT_PATH/Notes"); echo x > "$D/a.md"', cwd=self.outside)
+        self.bash_passed('cat <(cd "$VAULT_PATH" && ls) > out.md', cwd=self.outside)
+
+    def test_combined_shell_flags_holding_c_are_read(self):
+        self.bash_denied("bash -lc 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
+        self.bash_denied("sh -ec 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
+        self.bash_denied("bash -o pipefail -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
+        self.bash_passed("bash -l script.sh 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
+
     def test_parameter_expansion_forms_resolve_the_variable(self):
         self.bash_denied('sed -i s/a/b/ "${VAULT_PATH:?VAULT_PATH not set}/01 Now/This Week.md"', 'sed -i')
         self.bash_denied('echo x >> "${VAULT_PATH:-/nowhere}/Notes/a.md"')

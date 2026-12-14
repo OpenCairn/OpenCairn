@@ -185,12 +185,10 @@ def scan(command, whole, nested=False, depth=0):
                         for a in argv[1:])
             if not fixed and any(grep_style_alternation(a) for a in argv[1:]):
                 warns.append(WARN_RG)
-        elif prog in SHELLS and '-c' in argv[1:]:
-            i = argv.index('-c')
-            if i + 1 < len(argv):
-                d, w = scan(argv[i + 1], whole, True, depth + 1)
-                denies += d
-                warns += w
+        elif prog in SHELLS and sh.shell_c_body(argv[1:]) is not None:
+            d, w = scan(sh.shell_c_body(argv[1:]), whole, True, depth + 1)
+            denies += d
+            warns += w
         elif prog == 'ssh':
             _, operands = sh.options_and_operands(argv[1:], SSH_VALUE, stop_at_operand=True)
             if len(operands) > 1:

@@ -63,6 +63,12 @@ class BashGuard(unittest.TestCase):
                         'git -C repo commit --all -m x', 'git commit -m x -a', 'sudo git add -A'):
             self.denied(command, msg)
 
+    def test_combined_shell_flags_holding_c_are_read(self):
+        msg = 'git add -- <path>'
+        self.denied("bash -lc 'cd repo && git add -A'", msg)
+        self.denied("sh -ec 'git add .'", msg)
+        self.passed("bash -l script.sh 'git add -A'")
+
     def test_explicit_staging_passes(self):
         for command in ('git add -- a.py b.py', 'git add -A src/x', 'git add -A -- src/x',
                         'git add -u -- docs/a.md', 'git commit --only -m x -- a.py',

@@ -370,10 +370,11 @@ def command_findings(cmd, scope):
         if code:
             for target in python_writes(code, scope):
                 findings.append(('text', 'python code', target))
-    elif prog in SHELLS and '-c' in args:
-        i = args.index('-c')
-        if i + 1 < len(args):
-            findings.extend(bash_findings(args[i + 1], scope))
+    elif prog in SHELLS and sh.shell_c_body(args) is not None:
+        # The inner shell is a child process: its cd and assignments do not come back.
+        saved = scope.cwd, dict(scope.vars)
+        findings.extend(bash_findings(sh.shell_c_body(args), scope))
+        scope.cwd, scope.vars = saved
     return findings
 
 
@@ -382,10 +383,10 @@ def bash_findings(command, scope):
     stack = []
     for item in sh.commands(command):
         if item == 'push':
-            stack.append(scope.cwd)
+            stack.append((scope.cwd, dict(scope.vars)))
         elif item == 'pop':
             if stack:
-                scope.cwd = stack.pop()
+                scope.cwd, scope.vars = stack.pop()
         else:
             findings.extend(command_findings(item, scope))
     return findings
