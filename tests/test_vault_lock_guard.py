@@ -1,0 +1,176 @@
+"""vault-lock-guard.py: deny vault writes that bypass the locked writers, pass look-alikes.
+
+Positive fixtures are shaped like real past mistakes (raw shell edits of notes,
+copies into the vault, python read-modify-write); negatives are the legitimate
+commands they resemble. Commands are only ever passed to the hook as JSON,
+never executed.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK = ROOT / '.claude/scripts/vault-lock-guard.py'
+SCRIPTS = ROOT / '.claude/scripts'
+
+
+class VaultLockGuard(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault = self.base / 'My Vault'
+        (self.vault / '01 Now').mkdir(parents=True)
+        (self.vault / 'Notes').mkdir()
+        self.outside = self.base / 'work'
+        self.outside.mkdir()
+        (self.base / 'alias').symlink_to(self.vault)
+        self.env = dict(os.environ, VAULT_PATH=str(self.vault), HOME=str(self.base))
+
+    def run_hook(self, tool, cwd=None, env=None, **tool_input):
+        event = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': tool_input,
+                 'cwd': str(cwd or self.outside)}
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), text=True,
+                                capture_output=True, env=env or self.env, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        return json.loads(result.stdout)['hookSpecificOutput'] if result.stdout else None
+
+    def assertDenied(self, tool, *needles, **kw):
+        out = self.run_hook(tool, **kw)
+        self.assertIsNotNone(out, (tool, kw))
+        self.assertEqual(out['hookEventName'], 'PreToolUse')
+        self.assertEqual(out['permissionDecision'], 'deny')
+        for needle in needles:
+            self.assertIn(needle, out['permissionDecisionReason'])
+        return out['permissionDecisionReason']
+
+    def assertPassed(self, tool, **kw):
+        self.assertIsNone(self.run_hook(tool, **kw), (tool, kw))
+
+    def bash_denied(self, command, *needles, cwd=None):
+        return self.assertDenied('Bash', *needles, command=command, cwd=cwd)
+
+    def bash_passed(self, command, cwd=None):
+        self.assertPassed('Bash', command=command, cwd=cwd)
+
+    # Editor and MCP tools -------------------------------------------------------------
+
+    def test_editor_tools_into_the_vault_are_denied(self):
+        self.assertDenied('Edit', 'locked-edit.sh', file_path=str(self.vault / '01 Now/Plan.md'))
+        self.assertDenied('Write', file_path='../My Vault/Notes/new.md')
+        self.assertDenied('MultiEdit', file_path=str(self.base / 'alias/Notes/a.md'))
+        self.assertDenied('NotebookEdit', notebook_path=str(self.vault / 'Notes/n.ipynb'))
+        self.assertDenied('Write', file_path='$VAULT_PATH/Notes/new.md')
+
+    def test_editor_tools_outside_the_vault_pass(self):
+        self.assertPassed('Write', file_path=str(self.base / 'My Vault-backup/new.md'))
+        self.assertPassed('Edit', file_path=str(self.vault / '../outside.md'))
+        self.assertPassed('Write', file_path=str(self.outside / 'draft.md'))
+        self.assertPassed('Read', file_path=str(self.vault / 'Notes/a.md'))
+
+    def test_obsidian_tools_deny_writes_and_pass_reads(self):
+        target = {'type': 'path', 'path': 'Notes/a.md'}
+        for name in ('write_note', 'append_to_note', 'patch_note', 'replace_in_note'):
+            self.assertDenied('mcp__obsidian__obsidian_' + name, 'Notes/a.md', target=target)
+        self.assertDenied('mcp__obsidian__obsidian_delete_note', 'ask the user', target=target)
+        fm = 'mcp__obsidian__obsidian_manage_frontmatter'
+        self.assertDenied(fm, operation='set', key='status', value='done', target=target)
+        self.assertDenied(fm, operation='delete', key='status', target=target)
+        self.assertPassed(fm, operation='get', key='status', target=target)
+        tags = 'mcp__obsidian__obsidian_manage_tags'
+        self.assertDenied(tags, operation='add', tags=['x'], target=target)
+        self.assertDenied(tags, operation='remove', tags=['x'], target=target)
+        self.assertPassed(tags, operation='list', target=target)
+        self.assertPassed('mcp__obsidian__obsidian_get_note', target=target)
+        self.assertPassed('mcp__obsidian__obsidian_search_notes', query='x')
+        self.assertPassed('mcp__other__obsidian_write_note', target=target)
+
+    def test_without_a_vault_only_obsidian_writes_are_denied(self):
+        for env in (dict(self.env, VAULT_PATH=''), dict(self.env, VAULT_PATH=str(self.base / 'missing'))):
+            self.assertPassed('Write', env=env, file_path=str(self.vault / 'Notes/a.md'))
+            self.assertPassed('Bash', env=env, command='echo x > "%s/Notes/a.md"' % self.vault)
+            self.assertDenied('mcp__obsidian__obsidian_write_note', env=env,
+                              target={'type': 'path', 'path': 'a.md'}, content='x')
+
+    # Bash: denied -----------------------------------------------------------------------
+
+    def test_redirection_and_tee_into_the_vault(self):
+        self.bash_denied("cat > \"$VAULT_PATH/Notes/Summary.md\" <<'EOF'\n# Summary\nEOF", 'redirection >')
+        self.bash_denied('echo "- [ ] call back" >> "%s/01 Now/Plan.md"' % self.vault, 'locked-edit.sh')
+        self.bash_denied("printf '%s\\n' line | tee -a Notes/log.md", 'tee', cwd=self.vault)
+        self.bash_denied('{ cat <<EOF\ntext\nEOF\n} > "$VAULT_PATH/Notes/page.md"')
+
+    def test_in_place_editors_and_truncate(self):
+        self.bash_denied('cd "$VAULT_PATH" && sed -i \'s/draft/sent/\' "Notes/Reply - draft.md"', 'sed -i')
+        self.bash_denied("perl -0pi -e 's/a/b/' \"$VAULT_PATH/Notes/a.md\"", 'perl -i')
+        self.bash_denied('truncate -s 0 "$VAULT_PATH/Notes/a.md"', 'truncate')
+
+    def test_copies_moves_and_deletes(self):
+        reason = self.bash_denied('cp /tmp/scan.pdf "$VAULT_PATH/Notes/"', 'cp', 'locked-ingress.sh')
+        self.assertIn(str(SCRIPTS / 'locked-ingress.sh'), reason)
+        self.bash_denied('rsync -a build/ "$VAULT_PATH/Notes/site/"', 'rsync')
+        self.bash_denied('install -m 644 tool.sh "$VAULT_PATH/Notes/tool.sh"', 'install')
+        self.bash_denied('mv ~/Downloads/paper.pdf "$VAULT_PATH/Notes/"', 'locked-ingress.sh')
+        self.bash_denied('mv "Notes/Reply - draft.md" "Notes/Reply - sent.md"', '--move', cwd=self.vault)
+        self.bash_denied('rm "$VAULT_PATH/Notes/Old note.md"', 'rm', 'ask the user')
+        self.bash_denied('mv "$VAULT_PATH/Notes/a.md" /tmp/a.md', 'out of the vault')
+
+    def test_python_writes(self):
+        self.bash_denied("python3 - <<'EOF'\np = 'Notes/page.html'\ns = open(p).read()\n"
+                         "open(p, 'w').write(s.replace('a', 'b'))\nEOF", 'python code', cwd=self.vault)
+        self.bash_denied('python3 -c "from pathlib import Path; '
+                         'Path(\'$VAULT_PATH/Notes/a.md\').write_text(\'x\')"', 'python code')
+        self.bash_denied("python3 -I - <<'EOF'\nimport shutil\n"
+                         "shutil.copy('/tmp/a.png', '%s/Notes/a.png')\nEOF" % self.vault)
+
+    def test_tracked_variables_directories_and_subshells(self):
+        self.bash_denied('V="%s"; f="$V/Notes/a.md"; echo hi > "$f"' % self.vault)
+        self.bash_denied('for f in a.png b.png; do cp "$f" "$VAULT_PATH/Notes/$f"; done', 'cp')
+        self.bash_denied('(cd "$VAULT_PATH/Notes" && echo x > a.md)')
+        self.bash_denied('cd "$VAULT_PATH" && echo x > Notes/a.md')
+        self.bash_denied("bash -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
+
+    # Bash: passed -----------------------------------------------------------------------
+
+    def test_locked_writers_pass(self):
+        edit = '"%s"' % (SCRIPTS / 'locked-edit.sh')
+        self.bash_passed(edit + " \"$VAULT_PATH/Notes/a.md\" --append <<'EOF'\nline\nEOF")
+        self.bash_passed("printf '%s\\n%s\\n%s' old ========OPENCAIRN-LOCKED-EDIT-SEP======== new | "
+                         + edit + ' "$VAULT_PATH/Notes/a.md" --replace')
+        self.bash_passed(edit + ' "$VAULT_PATH/Notes/a.bin" --replace-whole abc123 < /tmp/staged.bin')
+        self.bash_passed('"%s" "$VAULT_PATH" /tmp/scan.pdf "$VAULT_PATH/Notes/scan.pdf" --move'
+                         % (SCRIPTS / 'locked-ingress.sh'))
+        self.bash_passed("write-session.sh \"$VAULT_PATH\" <<'EOF'\nsummary\nEOF")
+        self.bash_passed('python3 "%s" --record x' % (SCRIPTS / 'provenance-write.py'))
+
+    def test_mentions_reads_and_outside_writes_pass(self):
+        self.bash_passed('echo "moved $VAULT_PATH/Notes/a.md -> $VAULT_PATH/Notes/b.md"')
+        self.bash_passed('rg -n "a > b" "$VAULT_PATH/Notes" | head')
+        self.bash_passed('cp "$VAULT_PATH/Notes/a.md" /tmp/a.md')
+        self.bash_passed('cat "$VAULT_PATH/Notes/a.md" > /tmp/out.txt 2>&1')
+        self.bash_passed('sed -n 1,5p "$VAULT_PATH/Notes/a.md" >/dev/null')
+        self.bash_passed('sed -i s/a/b/ notes.txt', cwd=self.outside)
+        self.bash_passed('echo x > "%s/a.md"' % (self.base / 'My Vault-backup'))
+        self.bash_passed('python3 -c "print(open(\'$VAULT_PATH/Notes/a.md\').read())"')
+        self.bash_passed("python3 - <<'EOF'\ns = open('%s/Notes/a.md').read()\n"
+                         "open('/tmp/copy.md', 'w').write(s)\nEOF" % self.vault)
+        self.bash_passed("python3 - <<'EOF'\nt = '\\n'.join(lines)\nt = t.replace('a', 'b')\nEOF",
+                         cwd=self.vault)
+
+    def test_git_and_its_internals_pass(self):
+        self.bash_passed('git -C "$VAULT_PATH" add -- Notes/a.md && git -C "$VAULT_PATH" commit -m x')
+        self.bash_passed('echo "*.tmp" >> "$VAULT_PATH/.git/info/exclude"')
+
+    def test_lock_files_and_unknowable_paths_pass(self):
+        self.bash_passed('rm -f "$VAULT_PATH/Notes/.a.md.lock"')
+        self.bash_passed('cp a.md "$DEST/a.md"')
+        self.bash_passed("echo 'unterminated > \"$VAULT_PATH/a.md\"")
+
+
+if __name__ == '__main__':
+    unittest.main()

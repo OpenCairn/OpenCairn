@@ -1,0 +1,111 @@
+"""bash-guard.py: deny the shell mistakes it targets, warn on two more, pass look-alikes.
+
+Positive fixtures are shaped like real past mistakes; negatives are the
+legitimate commands they resemble. Commands are only passed to the hook as
+JSON, never executed.
+"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK = ROOT / '.claude/scripts/bash-guard.py'
+
+
+def run_hook(command, tool='Bash'):
+    event = {'hook_event_name': 'PreToolUse', 'tool_name': tool,
+             'tool_input': {'command': command}, 'cwd': '/tmp'}
+    result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), text=True,
+                            capture_output=True, timeout=20)
+    assert result.returncode == 0 and result.stderr == '', result.stderr
+    return json.loads(result.stdout)['hookSpecificOutput'] if result.stdout else None
+
+
+class BashGuard(unittest.TestCase):
+    def denied(self, command, needle):
+        out = run_hook(command)
+        self.assertIsNotNone(out, command)
+        self.assertEqual(out.get('permissionDecision'), 'deny', (command, out))
+        self.assertIn(needle, out['permissionDecisionReason'])
+
+    def warned(self, command, needle):
+        out = run_hook(command)
+        self.assertIsNotNone(out, command)
+        self.assertNotIn('permissionDecision', out, command)
+        self.assertIn(needle, out['additionalContext'])
+
+    def passed(self, command):
+        self.assertIsNone(run_hook(command), command)
+
+    def test_inline_hash_is_denied(self):
+        msg = 'Pass a literal hash'
+        self.denied('L=scripts/locked-edit.sh; $L "$f" --replace-whole '
+                    '"$(sha256sum "$f" | cut -d\' \' -f1)" < "$src" && cmp "$f" "$src"', msg)
+        self.denied('for p in a.html b.css; do locked-edit.sh "$D/$p" --replace-whole '
+                    '"$(sha256sum "$D/$p"|cut -d\' \' -f1)" < "$S/$p"; done', msg)
+        self.denied('locked-edit.sh "$f" --replace-whole `shasum -a 256 "$f" | cut -c1-64` < new', msg)
+        self.denied('locked-edit.sh "$src" --move "$dst" "$(sha256sum "$src" | cut -d\' \' -f1)"', msg)
+
+    def test_literal_or_recorded_hash_passes(self):
+        self.passed('locked-edit.sh "$f" --replace-whole '
+                    '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 < staged')
+        self.passed('locked-edit.sh "$f" --replace-whole MISSING < staged')
+        self.passed('locked-edit.sh "$f" --replace-whole "$(cat "$S/recorded.sha256")" < staged')
+        self.passed('h=$(sha256sum "$f" | cut -d\' \' -f1); echo "$h" > "$S/recorded.sha256"')
+
+    def test_whole_tree_staging_is_denied(self):
+        msg = 'git add -- <path>'
+        for command in ('cd repo && git add -A . && git commit -q -F - <<\'EOF\'\nmsg\nEOF',
+                        'git add -A && git commit -m x', 'git add .', 'git add --all',
+                        'git add -u && git rebase --continue', 'git commit -q -am "Fix the thing"',
+                        'git -C repo commit --all -m x', 'git commit -m x -a', 'sudo git add -A'):
+            self.denied(command, msg)
+
+    def test_explicit_staging_passes(self):
+        for command in ('git add -- a.py b.py', 'git add -A src/x', 'git add -A -- src/x',
+                        'git add -u -- docs/a.md', 'git commit --only -m x -- a.py',
+                        'git commit -m "mention -a and git add -A in the message"',
+                        "git commit -F - <<'EOF'\nUse git add -A in a fresh repo\nEOF",
+                        'git commit --amend --no-edit', 'git add -N .', 'git add -n .',
+                        'echo "then run: git init && git add -A && git commit -m Baseline"'):
+            self.passed(command)
+
+    def test_self_matching_pgrep_is_denied(self):
+        msg = 'matches its own shell'
+        self.denied('while pgrep -f "rsync -a --partial model.gguf" >/dev/null; do sleep 20; done', msg)
+        self.denied("until ! pgrep -f 'extract.sh .*test.pdf' >/dev/null; do sleep 3; done", msg)
+        self.denied("timeout 15 bash -c 'until pgrep -f \"listen --port 9\" >/dev/null; do sleep 1; done'", msg)
+        self.denied("ssh host 'pkill -f \"run_pilot.sh trials\"; systemctl --user stop x'", msg)
+        self.denied("timeout 20 ssh -o BatchMode=yes host 'pgrep -f backup >/dev/null && echo ALIVE'", msg)
+
+    def test_safe_pgrep_forms_pass_and_others_warn(self):
+        self.passed("while pgrep -f '[r]sync -a --partial' >/dev/null; do sleep 20; done")
+        self.passed('while kill -0 "$pid" 2>/dev/null; do sleep 5; done')
+        self.passed("ssh host 'pgrep -af \"worker\" | grep -v pgrep'")
+        self.passed("ssh host 'pkill -f \"^/opt/venv/bin/python3 /opt/tool\"'")
+        self.passed('pgrep -x rsync')
+        self.warned('pgrep -f "job.py" || echo gone', 'pgrep -f')
+        self.warned('pkill -f "server --port 8799"; sleep 1', 'pkill -f')
+        # The bracket only helps while the plain text stays out of the command line.
+        self.warned("pgrep -f '[r]sync -a' || rsync -a src dst", 'pgrep -f')
+
+    def test_rg_escaped_pipe_warns_only_when_alternation_was_meant(self):
+        note = 'literal pipe'
+        self.warned('rg -n "2026-12-07\\|7 Dec" "Plan.md" | head -3', note)
+        self.warned("b=$(rg -o -n 'generat\\(e\\|es\\|ed\\)' file)", note)
+        self.passed("rg -n '^\\| col' table.md")
+        self.passed("rg -n '\\[\\[Note\\|alias\\]\\]' notes.md")
+        self.passed("rg -n 'one\\|two|three' file")
+        self.passed("rg -F 'a\\|b' file")
+        self.passed("grep -n 'a\\|b' file")
+        self.passed("rg -o -r '$1' '^Brief path: (.*)$' \"$f\"")
+
+    def test_non_bash_and_unreadable_input_pass(self):
+        self.assertIsNone(run_hook('git add -A', tool='Write'))
+        self.passed("echo 'unterminated && git add -A")
+
+
+if __name__ == '__main__':
+    unittest.main()
