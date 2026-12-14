@@ -7,11 +7,15 @@ Denies:
     file at write time, not the version you read, so the stale-read check never fires;
   - whole-tree staging: git add -A / --all / -u / . without explicit paths, and
     git commit -a, which sweep other sessions' work into your commit;
-  - pgrep -f / pkill -f as a while/until condition, or inside a bash -c, sh -c or
-    ssh command string: the shell's own command line contains the pattern, so the
-    loop never ends or pkill kills the shell running it.
+  - pkill -f with a pattern that is neither bracketed ('[r]sync') nor anchored to a
+    process name ('^rsync'): the Bash tool's own command line contains the pattern,
+    so pkill kills the shell running it;
+  - pgrep -f used as a yes/no test (an if/while/until condition, -q, stdout to
+    /dev/null, followed by && or ||, inside [ ] or test) for the same reason: it
+    is always true. Also pgrep -f inside a bash -c, sh -c or ssh string unless it
+    lists command lines (-a, -l).
 Warns (never blocks):
-  - other pgrep -f / pkill -f uses, for the same self-match reason;
+  - other pgrep -f uses, for the same self-match reason;
   - rg patterns containing \\|, which ripgrep reads as a literal pipe.
 
 Commands typed by the user in their own terminal never reach this hook, so
@@ -44,7 +48,7 @@ SSH_VALUE = {'-p', '-i', '-l', '-o', '-F', '-J', '-L', '-R', '-D', '-W', '-b', '
              '-m', '-O', '-Q', '-S', '-w', '-B', '-I'}
 PGREP_VALUE = {'-d', '--delimiter', '-g', '--pgroup', '-G', '--group', '-P', '--parent', '-s',
                '--session', '-t', '--terminal', '-u', '--euid', '-U', '--uid', '-F', '--pidfile',
-               '--ns', '--nslist', '--signal', '-r', '--runstates', '--cgroup', '-q', '--queue'}
+               '--ns', '--nslist', '--signal', '-r', '--runstates', '--cgroup', '--queue'}
 GIT_GLOBAL_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
                     '--config-env', '--super-prefix'}
 WHOLE_TREE = {'.', './', ':/', ':', ':(top)', ':/:'}
@@ -58,9 +62,10 @@ MSG_STAGE = ('Stage only your own paths: git add -- <path> ... and git commit --
              '(%s stages the whole tree and sweeps other sessions\' in-flight work into your commit). '
              'Rules: _shared-rules.md section 21.')
 MSG_PGREP = ('%s -f %s matches its own shell: the command line of the shell running it contains '
-             'the pattern, so a wait loop never ends and pkill kills the shell. Use the bracket '
-             'trick (pgrep -f \'[r]sync ...\', and keep the unbracketed text out of the rest of the '
-             'command) or wait on a PID: while kill -0 "$pid" 2>/dev/null; do sleep 5; done.')
+             'the pattern, so a yes/no test is always true, a wait loop never ends and pkill '
+             'kills the shell. Bracket one character (pgrep -f \'[r]sync ...\', and keep the '
+             'unbracketed text out of the rest of the command), anchor the pattern to the process '
+             'name (\'^rsync ...\'), or wait on a PID: while kill -0 "$pid" 2>/dev/null; do sleep 5; done.')
 WARN_PGREP = ('Note: %s -f also matches the Bash tool\'s own shell, whose command line contains '
               'the pattern; bracket one character (\'[r]sync\') or use a PID.')
 WARN_RG = ('Note: in ripgrep, \\| matches a literal pipe character; use | (unescaped) for '
@@ -122,22 +127,35 @@ def pgrep_pattern(args):
     return full, pattern
 
 
-def bracketed(pattern, whole):
-    """True when the pattern cannot match the shell's own command line."""
-    if pattern and pattern.startswith('^') and not re.match(r'\^\(?(/\S*/)?(ba|z|da)?sh\b', pattern):
-        return True  # anchored: the shell's line starts with the shell's name
-    if pattern in ('.', '.*', '^'):
-        return True  # deliberately every process
+def bracketed(pattern, whole, every=True):
+    """True when the pattern cannot match the shell's own command line. every: a pattern
+    that deliberately names every process ('.', '.*') counts as safe."""
+    if (pattern and re.match(r'\^\(?[\w/]', pattern)
+            and not re.match(r'\^\(?(/\S*/)?(ba|z|da)?sh\b', pattern)):
+        return True  # anchored to a process name; the shell's line starts with the shell's
+    if every and pattern in ('.', '.*', '^'):
+        return True
     if not pattern or not re.search(r'\[[^\]]+\]', pattern):
         return False
     plain = re.sub(r'\[([^\]^])\]', r'\1', pattern)
     return plain == pattern or plain not in whole
 
 
-def filtered(cmd):
-    """pgrep ... | grep -v pgrep drops the self-match, because the shell line names pgrep too."""
+def listing(argv):
+    """pgrep prints command lines, not only PIDs (-a, -l and their long forms)."""
+    return any(re.fullmatch(r'-[a-zA-Z]*[al][a-zA-Z]*', a) or a in ('--list-full', '--list-name')
+               for a in argv[1:])
+
+
+def quiet(argv):
+    return any(re.fullmatch(r'-[a-zA-Z]*q[a-zA-Z]*', a) or a == '--quiet' for a in argv[1:])
+
+
+def filtered(cmd, argv):
+    """pgrep -a ... | grep -v pgrep drops the self-match: the shell's line names pgrep too.
+    Without -a or -l pgrep prints bare PIDs, which grep -v pgrep cannot filter."""
     nxt = cmd.pipe
-    if nxt is None:
+    if nxt is None or not listing(argv):
         return False
     argv = [w.text for w in sh.peel(nxt.words)[1]]
     return (len(argv) > 2 and os.path.basename(argv[0]) in ('grep', 'rg') and
@@ -171,15 +189,22 @@ def scan(command, whole, nested=False, depth=0):
                 denies.append(reason)
         elif prog in ('pgrep', 'pkill'):
             full, pattern = pgrep_pattern(argv[1:])
-            if full and not bracketed(pattern, whole) and not filtered(cmd):
-                shown = repr(pattern) if pattern else ''
-                listing = prog == 'pgrep' and any(re.fullmatch(r'-[a-zA-Z]*[al][a-zA-Z]*', a)
-                                                  or a in ('--list-full', '--list-name')
-                                                  for a in argv[1:])
-                if cmd.cond or (cmd.nested and not listing):
-                    denies.append(MSG_PGREP % (prog, shown))
-                else:
-                    warns.append(WARN_PGREP % prog)
+            shown = repr(pattern) if pattern else ''
+            if not full or bracketed(pattern, whole, every=prog == 'pgrep'):
+                continue
+            if prog == 'pkill':
+                # The Bash tool's shell dies before any warning could arrive.
+                denies.append(MSG_PGREP % (prog, shown))
+                continue
+            if filtered(cmd, argv):
+                continue
+            # A yes/no test is always true: the shell running it matches.
+            tested = (cmd.cond or quiet(argv) or cmd.stdout_discarded()
+                      or cmd.sep in ('&&', '||'))
+            if tested or (cmd.nested and not listing(argv)):
+                denies.append(MSG_PGREP % (prog, shown))
+            else:
+                warns.append(WARN_PGREP % prog)
         elif prog == 'rg':
             fixed = any(a in ('-F', '--fixed-strings') or re.fullmatch(r'-[a-zA-Z]*F[a-zA-Z]*', a)
                         for a in argv[1:])

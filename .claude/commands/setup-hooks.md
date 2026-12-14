@@ -92,9 +92,11 @@ They exist because written rules alone did not stop these mistakes from recurrin
 - `bash-guard.py` (on `Bash`) refuses three shell mistakes: a `--replace-whole` (or
   `--move`/`--delete-section`) hash computed inside the same command, which defeats the
   stale-read check; whole-tree staging (`git add -A`/`--all`/`-u`/`.` without paths,
-  `git commit -a`); and `pgrep -f`/`pkill -f` as a wait-loop condition or inside a
-  `bash -c`/`ssh` string, where the pattern matches the shell running it. It adds a one-line
-  note, never a refusal, for other `pgrep -f`/`pkill -f` uses and for `rg` patterns written
+  `git commit -a`); and `pkill -f`/`pgrep -f` whose pattern matches the shell running it:
+  any `pkill -f` whose pattern is neither bracketed (`'[r]sync'`) nor anchored to a process
+  name (`'^rsync'`), and `pgrep -f` used as a yes/no test (a loop or `if` condition, `-q`,
+  output to `/dev/null`, `&&`/`||`), which is then always true, or inside a `bash -c`/`ssh`
+  string. It adds a one-line note, never a refusal, for other `pgrep -f` uses and for `rg` patterns written
   as `a\|b` (in ripgrep `\|` is a literal pipe). Commands printed for the user to run
   themselves are not tool calls, so they are never checked.
 

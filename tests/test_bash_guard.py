@@ -86,16 +86,37 @@ class BashGuard(unittest.TestCase):
         self.denied("ssh host 'pkill -f \"run_pilot.sh trials\"; systemctl --user stop x'", msg)
         self.denied("timeout 20 ssh -o BatchMode=yes host 'pgrep -f backup >/dev/null && echo ALIVE'", msg)
 
+    def test_top_level_pkill_and_boolean_pgrep_are_denied(self):
+        msg = 'matches its own shell'
+        self.denied('pkill -f "server --port 8799"; sleep 1', msg)
+        self.denied('pkill -f .', msg)
+        self.denied("pkill -f '^.*worker'", msg)
+        self.denied('pgrep -f "job.py" || echo gone', msg)
+        self.denied('pgrep -f "job.py" && echo running', msg)
+        self.denied('pgrep -f job.py >/dev/null; echo $?', msg)
+        self.denied('pgrep -f job.py &>/dev/null', msg)
+        self.denied('pgrep -qf job.py; echo $?', msg)
+        self.denied('if pgrep -f "job.py"; then echo up; fi', msg)
+        self.denied('if true; then :; elif pgrep -f job.py >/dev/null; then echo up; fi', msg)
+        self.denied('[ "$(pgrep -f job.py)" ] && echo up', msg)
+        self.denied('pid=$(pgrep -f job.py) && kill "$pid"', msg)
+        # The bracket only helps while the plain text stays out of the command line.
+        self.denied("pgrep -f '[r]sync -a' || rsync -a src dst", msg)
+
     def test_safe_pgrep_forms_pass_and_others_warn(self):
         self.passed("while pgrep -f '[r]sync -a --partial' >/dev/null; do sleep 20; done")
         self.passed('while kill -0 "$pid" 2>/dev/null; do sleep 5; done')
         self.passed("ssh host 'pgrep -af \"worker\" | grep -v pgrep'")
         self.passed("ssh host 'pkill -f \"^/opt/venv/bin/python3 /opt/tool\"'")
         self.passed('pgrep -x rsync')
-        self.warned('pgrep -f "job.py" || echo gone', 'pgrep -f')
-        self.warned('pkill -f "server --port 8799"; sleep 1', 'pkill -f')
-        # The bracket only helps while the plain text stays out of the command line.
-        self.warned("pgrep -f '[r]sync -a' || rsync -a src dst", 'pgrep -f')
+        self.warned('pgrep -f "job.py"', 'pgrep -f')
+        self.warned('pgrep -af "job.py" 2>/dev/null; echo done', 'pgrep -f')
+        self.warned('pgrep -f job.py 2>/dev/null', 'pgrep -f')
+        self.warned('while true; do pgrep -f job.py; sleep 1; done', 'pgrep -f')
+        self.passed("pkill -f '[s]erver --port 8799'; sleep 1")
+        self.passed("pkill -f '^python3 server.py'")
+        self.passed("if pgrep -f '[j]ob.py' >/dev/null; then echo up; fi")
+        self.passed("pgrep -af 'job.py' | grep -v pgrep")
 
     def test_rg_escaped_pipe_warns_only_when_alternation_was_meant(self):
         note = 'literal pipe'

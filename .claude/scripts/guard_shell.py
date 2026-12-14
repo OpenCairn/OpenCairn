@@ -40,23 +40,31 @@ class Word:
 
 
 class Op:
-    __slots__ = ('op',)
+    __slots__ = ('op', 'fd')
 
-    def __init__(self, op):
-        self.op = op
+    def __init__(self, op, fd=None):
+        self.op, self.fd = op, fd  # fd: the descriptor number written before a redirection
 
     def __repr__(self):
         return 'Op(%r)' % self.op
 
 
 class Command:
-    """A simple command. cond: it is a while/until condition. nested: it runs in a shell
-    started by another command (bash -c, sh -c, ssh), so that shell's command line holds it."""
-    __slots__ = ('words', 'redirs', 'cond', 'nested', 'header', 'pipe')
+    """A simple command. cond: its exit status is tested (an if/elif/while/until condition,
+    or a substitution inside [ ], test or [[ ]]). nested: it runs in a shell started by another
+    command (bash -c, sh -c, ssh), so that shell's command line holds it."""
+    __slots__ = ('words', 'redirs', 'fds', 'cond', 'nested', 'header', 'pipe', 'sep')
 
     def __init__(self, cond=False, nested=False):
         self.words, self.redirs, self.cond, self.nested, self.header = [], [], cond, nested, False
+        self.fds = []  # per redirection: its descriptor number as written, or None
         self.pipe = None  # the command this one's stdout is piped into, if any
+        self.sep = None  # the operator that ended it: ';', '&&', '||', '|', newline, ...
+
+    def stdout_discarded(self):
+        """True when a redirection sends standard output to /dev/null."""
+        return any(op in ('>', '>>', '>|', '&>', '&>>', '>&') and fd in (None, '1')
+                   and w.text == '/dev/null' for (op, w), fd in zip(self.redirs, self.fds))
 
     def texts(self):
         return [w.text for w in self.words]
@@ -256,12 +264,13 @@ def tokenize(s):
             w.subs.append(s[i + 2:j])
             i = j + 1
         elif c in ';&|()<>':
+            fd = None
             if c in '<>' and cur is not None and not cur.quoted and cur.text.isdigit():
-                cur = None  # a file-descriptor number such as the 2 in 2>&1
+                fd, cur = cur.text, None  # a file-descriptor number such as the 2 in 2>&1
             else:
                 flush()
             op = next(o for o in OPERATORS if s.startswith(o, i))
-            tokens.append(Op(op))
+            tokens.append(Op(op, fd))
             i += len(op)
             if op in ('<<', '<<-'):
                 m = HEREDOC_DELIM.match(s, i)
@@ -286,18 +295,25 @@ def commands(s, nested=False, cond=False):
     and variables at 'push' and restores them at 'pop'. Commands inside a substitution
     come before their host."""
     out = []
+    in_cond = cond
     cur = Command(cond, nested)
-    redirect = None
+    redirect = redirect_fd = None
     piped = None
 
     def finish(sep=None):
         nonlocal cur, piped
         if cur.words or cur.redirs:
+            cur.sep = sep
+            names = [w.text for w in cur.words if not ASSIGNMENT.match(w.text)]
+            # A substitution's status is tested inside [ ] or test, and is the status of an
+            # assignment-only command, as in x=$(...) && ...
+            inner_cond = (cur.cond or (names[:1] and names[0] in ('[', '[[', 'test'))
+                          or (not names and sep in ('&&', '||')))
             for w in cur.words + [r[1] for r in cur.redirs]:
                 for inner in w.subs:
                     # A substitution runs in a subshell: its cd and assignments stay there.
                     out.append('push')
-                    out.extend(commands(inner, nested, cur.cond))
+                    out.extend(commands(inner, nested, bool(inner_cond)))
                     out.append('pop')
             if piped is not None:
                 piped.pipe = cur
@@ -306,12 +322,12 @@ def commands(s, nested=False, cond=False):
                 out.append(cur)
             if sep in ('|', '|&'):
                 piped = cur
-        cur = Command(cond, nested)
+        cur = Command(in_cond, nested)
 
     for t in tokenize(s):
         if isinstance(t, Op):
             if t.op in REDIRECTS:
-                redirect = t.op
+                redirect, redirect_fd = t.op, t.fd
                 continue
             finish(t.op)
             if t.op == '(':
@@ -321,11 +337,15 @@ def commands(s, nested=False, cond=False):
             continue
         if redirect:
             cur.redirs.append((redirect, t))
+            cur.fds.append(redirect_fd)
             redirect = None
             continue
         if not cur.words and not t.quoted and not cur.header:
-            if t.text in ('while', 'until'):
-                cur.cond = True
+            if t.text in ('while', 'until', 'if', 'elif'):
+                in_cond = cur.cond = True
+                continue
+            if t.text in ('then', 'do'):
+                in_cond = cur.cond = cond
                 continue
             if t.text in KEYWORDS:
                 continue
