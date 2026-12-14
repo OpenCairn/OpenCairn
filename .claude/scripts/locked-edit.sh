@@ -1459,6 +1459,20 @@ if [ "$RC" -eq 0 ] && [ -n "$_LE_SID" ]; then
             ;;
     esac
 
+    # A skill command file edited here never passes through the Write|Edit tools, so
+    # the skill-edit survey's PostToolUse marker would not see it (and the vault
+    # guard refuses Edit on a vault note). Feed the marker hook the event it would
+    # have received; it owns the marker path and is a no-op without jq or a session.
+    case "$_LEDGER_PATH" in
+        *.claude/commands/*.md)
+            if [ -x "$(dirname "$0")/skill-edit-marker.sh" ] && command -v jq >/dev/null 2>&1; then
+                jq -cn --arg f "$_LEDGER_PATH" --arg s "$_LE_SID" \
+                    '{tool_name:"Edit", tool_input:{file_path:$f}, session_id:$s}' 2>/dev/null \
+                    | "$(dirname "$0")/skill-edit-marker.sh" >/dev/null 2>&1 || true
+            fi
+            ;;
+    esac
+
     # One JSON file per operation avoids interleaved JSONL writes when park and
     # its propagation agent edit concurrently. Receipt failure stays fail-open:
     # the target edit has already landed, so a bookkeeping problem is a warning,

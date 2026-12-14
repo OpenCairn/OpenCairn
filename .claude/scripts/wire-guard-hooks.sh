@@ -8,8 +8,9 @@
 #                        staging and self-matching pgrep/pkill -f; warns on rg \|
 #
 # A sibling of wire-park-hooks.sh and wire-skill-edit-hook.sh rather than a
-# generalisation of them: each hook set is opted into independently, so
-# enabling one cannot break another.
+# generalisation of them: each hook set is opted into and removed independently.
+# The guard refuses Edit on vault notes, skill command files included;
+# locked-edit.sh raises the skill-edit marker for those itself.
 #
 # Why settings.json (NOT settings.local.json): settings.local.json is where
 # Claude Code auto-writes permission grants - merging hooks there risks

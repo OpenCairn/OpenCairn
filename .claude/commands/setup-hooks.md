@@ -10,8 +10,8 @@ You are wiring (or removing) OpenCairn's **optional** hooks into the user's Clau
 settings. Hooks are opt-in: `/update` deliberately never touches `settings.json`, so this
 command is the explicit, reversible way to enable them. Idempotent — safe to re-run.
 
-Three independent hook sets, wired by their own scripts so enabling one cannot disturb
-another. `all` (the default) applies to every set:
+Three independent hook sets, each wired and removed by its own script. `all` (the default)
+applies to every set:
 
 | Set | Scripts | What it costs |
 |---|---|---|
@@ -23,7 +23,9 @@ another. `all` (the default) applies to every set:
 
 The marker and survey work together:
 - `skill-edit-marker.sh` (PostToolUse on `Write|Edit`) — notes, per session, when a file
-  under any `.claude/commands/` directory is edited.
+  under any `.claude/commands/` directory is edited. `locked-edit.sh` raises the same marker
+  for the command files it edits, so skill files inside the vault still count when the
+  `guard` set refuses `Edit` on them.
 - `skill-edit-survey.sh` (Stop) — if a command file was edited this session, it blocks the
   stop **once** to inject a reminder: first a **placement check** on what was just written
   (durable procedure stays in the skill, volatile facts move out — this gate can reverse
