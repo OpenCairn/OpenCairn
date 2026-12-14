@@ -56,7 +56,6 @@ PGREP_VALUE = {'-d', '--delimiter', '-g', '--pgroup', '-G', '--group', '-P', '--
 GIT_GLOBAL_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
                     '--config-env', '--super-prefix'}
 WHOLE_TREE = {'.', './', ':/', ':', ':(top)', ':/:'}
-COMMIT_SHORT_VALUE = set('mFCct')
 
 MSG_HASH = ('Pass a literal hash to %s. A hash computed inside the argument itself describes the '
             'file as it is at write time, not the version you read, so the stale-read check can '
@@ -93,8 +92,7 @@ def git_findings(argv):
         opts, paths = sh.options_and_operands(rest, {'--chmod'})
         if {'-N', '--intent-to-add', '-n', '--dry-run'} & set(opts):
             return None
-        broad = [o for o in opts if o in ('-A', '--all', '-u', '--update', '--no-ignore-removal')
-                 or re.fullmatch(r'-[a-zA-Z]*[Au][a-zA-Z]*', o)]
+        broad = [o for o in opts if o in ('-A', '--all', '-u', '--update', '--no-ignore-removal')]
         # A whole-tree pathspec stages everything, whatever other paths sit beside it.
         if (broad and not paths) or any(p in WHOLE_TREE for p in paths):
             return MSG_STAGE % ('git add ' + ' '.join(broad + paths))
@@ -105,14 +103,8 @@ def git_findings(argv):
         # Drop option values (the message in -m "--all" is text, not a flag).
         opts = [o for k, o in enumerate(opts) if not (k and opts[k - 1] in valued)]
         for o in opts:
-            if o == '--all':
-                return MSG_STAGE % 'git commit --all'
-            if re.fullmatch(r'-[a-zA-Z]+', o):
-                for ch in o[1:]:
-                    if ch in COMMIT_SHORT_VALUE:
-                        break
-                    if ch == 'a':
-                        return MSG_STAGE % ('git commit ' + o)
+            if o in ('--all', '-a'):
+                return MSG_STAGE % ('git commit ' + o)
     return None
 
 
@@ -129,9 +121,9 @@ def pgrep_pattern(args):
             i += 2 if a in PGREP_VALUE else 1
             continue
         if a.startswith('-') and len(a) > 1:
-            if re.fullmatch(r'-[a-zA-Z]*f[a-zA-Z]*', a):
-                full = True
-            i += 2 if a in PGREP_VALUE else 1
+            flags, _, wants_next = sh.short_cluster(a, PGREP_VALUE)
+            full = full or '-f' in flags
+            i += 2 if wants_next else 1
             continue
         if pattern is None:
             pattern = a
@@ -253,8 +245,8 @@ def scan(command, whole, nested=False, depth=0, remote=False):
                         for a in argv[1:])
             if not fixed and any(grep_style_alternation(a) for a in argv[1:]):
                 warns.append(WARN_RG)
-        elif prog in SHELLS and sh.shell_c_body(argv[1:]) is not None:
-            d, w = scan(sh.shell_c_body(argv[1:]), whole, True, depth + 1, remote)
+        elif prog in SHELLS and sh.shell_c_body(argv[1:], prog) is not None:
+            d, w = scan(sh.shell_c_body(argv[1:], prog), whole, True, depth + 1, remote)
             denies += d
             warns += w
         elif prog == 'ssh':

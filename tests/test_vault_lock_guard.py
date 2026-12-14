@@ -203,6 +203,54 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied("bash -o pipefail -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
         self.bash_passed("bash -l script.sh 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
 
+    def test_option_clusters_ending_in_a_value_taking_letter(self):
+        # bash and dash give each o in a cluster the next word and read on; zsh reads -o as
+        # getopt does, so -opipefail carries its own value there.
+        rm = 'rm "$VAULT_PATH/Notes/a.md"'
+        self.bash_denied("bash -euo pipefail -c '%s'" % rm, 'rm')
+        self.bash_denied("bash -oc pipefail '%s'" % rm, 'rm')
+        self.bash_denied("bash +eo posix -c '%s'" % rm, 'rm')
+        self.bash_denied("dash -euo noglob -c '%s'" % rm, 'rm')
+        self.bash_denied("zsh -eopipefail -c '%s'" % rm, 'rm')
+        self.bash_passed("bash -euo pipefail script.sh '%s'" % rm)
+        # Wrappers the guard looks through.
+        self.bash_denied('sudo -nu root ' + rm, 'rm')
+        self.bash_denied('sudo -nuroot ' + rm, 'rm')
+        self.bash_denied('sudo --user root ' + rm, 'rm')
+        self.bash_denied('env -iu HOME ' + rm, 'rm')
+        self.bash_denied('timeout -vk 5 10 ' + rm, 'rm')
+        self.bash_denied('ls | xargs -tI {} ' + rm, 'rm')
+        # Options of the command itself.
+        self.bash_denied('cp -vt "$VAULT_PATH/Notes" /tmp/a.md', 'cp')
+        self.bash_denied('cp -t"$VAULT_PATH/Notes" /tmp/a.md', 'cp')
+        self.bash_passed('cp -vt /tmp/out "$VAULT_PATH/Notes/a.md"')
+        self.bash_denied('python3 -Ic "from pathlib import Path; '
+                         'Path(\'$VAULT_PATH/Notes/a.md\').write_text(\'x\')"', 'python code')
+
+    def test_substitutions_the_closing_paren_search_used_to_miss(self):
+        # A ) in a comment, a case pattern or $'...' does not close $(...).
+        rm = 'rm "$VAULT_PATH/Notes/a.md"'
+        self.bash_denied('echo "$( # )\n%s\n)"' % rm, 'rm')
+        self.bash_denied('echo "$( # don\'t\n%s\n)"' % rm, 'rm')
+        self.bash_denied('echo "$(case x in x) %s;; esac)"' % rm, 'rm')
+        self.bash_denied('echo "$(case x in (x) echo;; y|z) %s;; esac)"' % rm, 'rm')
+        self.bash_denied('echo "$(printf $\'\\\')\'; %s)"' % rm, 'rm')
+        self.bash_passed('echo "$( # %s\n)"' % rm)
+        self.bash_passed('echo "$(case x in a) echo case;; esac)" > /tmp/out.md')
+
+    def test_substitutions_inside_parameter_and_arithmetic_expansions(self):
+        rm = 'rm "$VAULT_PATH/Notes/a.md"'
+        self.bash_denied('echo ${x:-$(%s)}' % rm, 'rm')
+        self.bash_denied('echo "${x:-"$(%s)"}"' % rm, 'rm')
+        self.bash_denied('echo ${x:-"}"}; ' + rm, 'rm')
+        self.bash_denied('echo ${x:-${y:-`%s`}}' % rm, 'rm')
+        # $(( is arithmetic only when its inner ( closes with )); otherwise it opens a subshell.
+        self.bash_denied('echo $((%s); true)' % rm, 'rm')
+        self.bash_denied('echo $(( $(%s) ))' % rm, 'rm')
+        self.bash_denied('echo "$(( $(%s) + 1 ))"' % rm, 'rm')
+        self.bash_passed("echo ${x:-'}'} > /tmp/out.md")
+        self.bash_passed('echo $(( (1) + 2 )) > /tmp/out.md')
+
     def test_parameter_expansion_forms_resolve_the_variable(self):
         self.bash_denied('sed -i s/a/b/ "${VAULT_PATH:?VAULT_PATH not set}/01 Now/This Week.md"', 'sed -i')
         self.bash_denied('echo x >> "${VAULT_PATH:-/nowhere}/Notes/a.md"')

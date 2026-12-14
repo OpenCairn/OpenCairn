@@ -78,6 +78,18 @@ class BashGuard(unittest.TestCase):
         self.denied("sh -ec 'git add .'", msg)
         self.passed("bash -l script.sh 'git add -A'")
 
+    def test_option_clusters_ending_in_a_value_taking_letter(self):
+        msg = 'git add -- <path>'
+        self.denied("bash -euo pipefail -c 'git add -A'", msg)
+        self.denied('sudo -nu root git add -A', msg)
+        self.denied("ssh -tp 2222 host 'git add -A'", msg)
+        self.passed('git add -An')
+        self.denied('git commit -qam x', msg)
+        self.passed('git commit -ma -- a.py')
+        # The value of -u is not the pattern.
+        self.passed("pgrep -fu root '[r]sync' >/dev/null")
+        self.denied('pgrep -fu root rsync >/dev/null', 'matches its own shell')
+
     def test_staging_parser_gaps(self):
         msg = 'git add -- <path>'
         self.denied('git add . README.md', msg)

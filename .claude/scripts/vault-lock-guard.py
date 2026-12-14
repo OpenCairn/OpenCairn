@@ -77,6 +77,7 @@ RSYNC_VALUE = {'-e', '--rsh', '-f', '--filter', '--exclude', '--include', '--exc
                '--debug', '--out-format', '--suffix', '--modify-window', '--skip-compress'}
 SED_VALUE = {'-e', '--expression', '-f', '--file', '-l', '--line-length'}
 PERL_VALUE = {'-e', '-E', '-I', '-M', '-m'}
+PYTHON_VALUE = {'-c', '-m', '-W', '-X', '--check-hash-based-pycs'}
 TRUNCATE_VALUE = {'-s', '--size', '-r', '--reference'}
 SHELLS = {'bash', 'sh', 'zsh', 'dash'}
 PYTHONS = re.compile(r'python(3(\.\d+)?)?\Z')
@@ -415,20 +416,22 @@ def command_findings(cmd, scope):
                 hit('delete', what, root)
     elif PYTHONS.match(prog):
         code = None
-        if '-c' in args:
-            i = args.index('-c')
-            code = args[i + 1] if i + 1 < len(args) else None
-        elif not [a for a in args if not a.startswith('-')] or args[-1:] == ['-'] or '-' in args:
+        opts, operands = sh.options_and_operands(args, PYTHON_VALUE, stop_at_operand=True)
+        ends = next((o for o in opts if o in ('-c', '-m')), None)  # either ends the options
+        if ends == '-c':
+            k = opts.index('-c') + 1
+            code = opts[k] if k < len(opts) else None
+        elif ends is None and operands[:1] in ([], ['-']):
             code = next((w.body for op, w in cmd.redirs if op in ('<<', '<<-') and w.body), None)
             if code is None:
                 code = next((w.text for op, w in cmd.redirs if op == '<<<'), None)
         if code:
             for target in python_writes(code, scope):
                 findings.append(('text', 'python code', target))
-    elif prog in SHELLS and sh.shell_c_body(args) is not None:
+    elif prog in SHELLS and sh.shell_c_body(args, prog) is not None:
         # The inner shell is a child process: its cd and assignments do not come back.
         saved = scope.cwd, dict(scope.vars)
-        findings.extend(bash_findings(sh.shell_c_body(args), scope))
+        findings.extend(bash_findings(sh.shell_c_body(args, prog), scope))
         scope.cwd, scope.vars = saved
     return findings
 

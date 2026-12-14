@@ -70,24 +70,61 @@ class Command:
         return [w.text for w in self.words]
 
 
+# Reserved words after which the next word is again a command name.
+COMMAND_STARTERS = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'time'}
+
+
 def _closing_paren(s, i):
-    """s[i] is '('. Return the index of its matching ')', skipping quoted text and
-    here-document bodies (git commit -m "$(cat <<'EOF' ... don't ... EOF)")."""
+    """s[i] is '('. Return the index of its matching ')', skipping quoted text, comments,
+    here-document bodies (git commit -m "$(cat <<'EOF' ... don't ... EOF)") and the ) that
+    ends a case pattern (case $x in a) ...;; esac)."""
     depth, n = 0, len(s)
     pending = []
+    cases = []  # per open case: [paren depth, 'head' until in | 'pattern' | 'body', words read]
+    word, quoted, start = '', False, True  # start: the next word is at command position
+
+    def end_word():
+        nonlocal word, quoted, start
+        if not word and not quoted:
+            return
+        plain = None if quoted else word
+        if cases and cases[-1][1] == 'head':
+            cases[-1][2] += 1
+            if plain == 'in' and cases[-1][2] > 1:
+                cases[-1][1] = 'pattern'
+        elif (plain == 'esac' and cases and cases[-1][0] == depth
+              and (cases[-1][1] == 'pattern' or start)):
+            cases.pop()
+        elif plain == 'case' and start:
+            cases.append([depth, 'head', 0])
+        start = start and plain in COMMAND_STARTERS
+        word, quoted = '', False
+
     while i < n:
         c = s[i]
         if c == '\\':
+            quoted = True
             i += 2
             continue
+        if c in ' \t':
+            end_word()
+            i += 1
+            continue
+        if c == '#' and not word and not quoted:
+            j = s.find('\n', i)
+            i = n if j < 0 else j
+            continue
         if s.startswith('<<', i) and not s.startswith('<<<', i):
+            end_word()
             m = HEREDOC_DELIM.match(s, i + (3 if s.startswith('<<-', i) else 2))
             if m:
                 pending.append((next(g for g in m.groups() if g is not None),
                                 s.startswith('<<-', i)))
                 i = m.end()
                 continue
-        if c == '\n' and pending:
+        if c == '\n':
+            end_word()
+            start = True
             i += 1
             for delim, strip in pending:
                 while i < n:
@@ -102,20 +139,45 @@ def _closing_paren(s, i):
             j = s.find("'", i + 1)
             if j < 0:
                 raise ParseError('unterminated quote')
-            i = j + 1
+            quoted, i = True, j + 1
+            continue
+        if s.startswith("$'", i):
+            quoted, i = True, _closing_ansi(s, i) + 1
             continue
         if c == '"':
-            i = _closing_double(s, i) + 1
+            quoted, i = True, _closing_double(s, i) + 1
             continue
         if c == '`':
-            i = _closing_backtick(s, i) + 1
+            quoted, i = True, _closing_backtick(s, i) + 1
             continue
-        if c == '(':
-            depth += 1
-        elif c == ')':
-            depth -= 1
-            if depth == 0:
-                return i
+        if s.startswith('$(', i):
+            # A nested substitution has comments and case patterns of its own.
+            quoted, i = True, _closing_paren(s, i + 1) + 1
+            continue
+        if c in ';&|<>()':
+            end_word()
+            in_pattern = bool(cases) and cases[-1][1] == 'pattern' and cases[-1][0] == depth
+            if c == '(':
+                if not (in_pattern and s[i - 1] not in '@!?*+'):
+                    depth += 1  # (the optional ( before a case pattern opens nothing)
+            elif c == ')':
+                if in_pattern:
+                    cases[-1][1] = 'body'
+                else:
+                    depth -= 1
+                    if depth == 0:
+                        return i
+            elif s.startswith((';;', ';&'), i):
+                if cases and cases[-1][1] == 'body' and cases[-1][0] == depth:
+                    cases[-1][1] = 'pattern'
+                i += 3 if s.startswith(';;&', i) else 2
+                start = True
+                continue
+            # A pattern's ) starts its commands; a closing ) is followed by an operator.
+            start = c in ';&|(' or (c == ')' and in_pattern)
+            i += 1
+            continue
+        word += c
         i += 1
     raise ParseError('unterminated parenthesis')
 
@@ -131,6 +193,9 @@ def _closing_double(s, i):
             return j
         if s.startswith('$(', j):
             j = _closing_paren(s, j + 1) + 1
+            continue
+        if s.startswith('${', j):
+            j = _closing_brace(s, j) + 1
             continue
         if c == '`':
             j = _closing_backtick(s, j) + 1
@@ -151,11 +216,93 @@ def _closing_backtick(s, i):
     raise ParseError('unterminated backtick')
 
 
-def _closing_brace(s, i):
-    j = s.find('}', i)
-    if j < 0:
-        raise ParseError('unterminated ${')
+def _closing_ansi(s, i):
+    """s[i:] starts with $'. Return the index of the closing quote; backslash escapes it."""
+    j, n = i + 2, len(s)
+    while j < n and s[j] != "'":
+        j += 2 if s[j] == '\\' else 1
+    if j >= n:
+        raise ParseError('unterminated quote')
     return j
+
+
+def _closing_brace(s, i):
+    """s[i:] starts with ${. Return the index of its closing }. Quotes, substitutions and
+    nested ${...} inside it hide their braces: ${x:-"}"} and ${x:-${y}} close at the last }."""
+    j, n, dq = i + 2, len(s), False
+    while j < n:
+        c = s[j]
+        if c == '\\':
+            j += 2
+            continue
+        if c == "'" and not dq:
+            k = s.find("'", j + 1)
+            if k < 0:
+                raise ParseError('unterminated quote')
+            j = k + 1
+            continue
+        if s.startswith("$'", j) and not dq:
+            j = _closing_ansi(s, j) + 1
+            continue
+        if s.startswith('${', j):
+            j = _closing_brace(s, j) + 1
+            continue
+        if s.startswith('$(', j):
+            j = _closing_paren(s, j + 1) + 1
+            continue
+        if c == '`':
+            j = _closing_backtick(s, j) + 1
+            continue
+        if c == '"':
+            dq = not dq
+        elif c == '}' and not dq:
+            return j
+        j += 1
+    raise ParseError('unterminated ${')
+
+
+def _dollar_paren(s, i):
+    """s[i:] starts with $(. Return (end, body): end indexes the closing ), body is the
+    command text, or None for arithmetic. As in bash, $(( is arithmetic only when its inner
+    ( closes with )): $((cd x); ls) is a command substitution that opens with a subshell."""
+    if s.startswith('$((', i):
+        k = _closing_paren(s, i + 2)
+        if s.startswith(')', k + 1):
+            return k + 1, None
+    j = _closing_paren(s, i + 1)
+    return j, s[i + 2:j]
+
+
+def _inner_subs(s, i, end):
+    """The command substitutions in s[i:end], the inside of ${...} or $((...))."""
+    subs, dq = [], False
+    while i < end:
+        c = s[i]
+        if c == '\\':
+            i += 2
+        elif c == "'" and not dq:
+            j = s.find("'", i + 1)
+            if j < 0:
+                raise ParseError('unterminated quote')
+            i = j + 1
+        elif s.startswith("$'", i) and not dq:
+            i = _closing_ansi(s, i) + 1
+        elif s.startswith('${', i):
+            j = _closing_brace(s, i)
+            subs += _inner_subs(s, i + 2, j)
+            i = j + 1
+        elif s.startswith('$(', i):
+            j, body = _dollar_paren(s, i)
+            subs += [body] if body is not None else _inner_subs(s, i + 3, j - 1)
+            i = j + 1
+        elif c == '`':
+            j = _closing_backtick(s, i)
+            subs.append(s[i + 1:j])
+            i = j + 1
+        else:
+            dq = dq != (c == '"')
+            i += 1
+    return subs
 
 
 HEREDOC_DELIM = re.compile(r'[ \t]*(?:\'([^\']*)\'|"([^"]*)"|\\?([^\s;&|()<>]+))')
@@ -201,11 +348,7 @@ def tokenize(s):
             w.quoted = True
             i = j + 1
         elif s.startswith("$'", i):
-            j = i + 2
-            while j < n and s[j] != "'":
-                j += 2 if s[j] == '\\' else 1
-            if j >= n:
-                raise ParseError('unterminated quote')
+            j = _closing_ansi(s, i)
             w = word()
             w.text += s[i + 2:j].encode('latin-1', 'backslashreplace').decode('unicode_escape', 'replace')
             w.quoted = True
@@ -221,14 +364,16 @@ def tokenize(s):
                     if s[k + 1] != '\n':
                         w.text += s[k + 1]
                     k += 2
-                elif s.startswith('$((', k):
-                    e = _closing_paren(s, k + 1)
-                    w.text += s[k:e + 1]
-                    k = e + 1
                 elif s.startswith('$(', k):
-                    e = _closing_paren(s, k + 1)
+                    e, body = _dollar_paren(s, k)
                     w.text += s[k:e + 1]
-                    w.subs.append(s[k + 2:e])
+                    w.subs += [body] if body is not None else _inner_subs(s, k + 3, e - 1)
+                    k = e + 1
+                elif s.startswith('${', k):
+                    e = _closing_brace(s, k)
+                    # Its text as the double quotes around it leave it: "${x:-"a b"}" is ${x:-a b}.
+                    w.text += re.sub(r'\\([$`"\\])|\\\n|"', lambda m: m.group(1) or '', s[k:e + 1])
+                    w.subs += _inner_subs(s, k + 2, e)
                     k = e + 1
                 elif ch == '`':
                     e = _closing_backtick(s, k)
@@ -239,19 +384,17 @@ def tokenize(s):
                     w.text += ch
                     k += 1
             i = j + 1
-        elif s.startswith('$((', i):
-            j = _closing_paren(s, i + 1)
-            word().text += s[i:j + 1]
-            i = j + 1
         elif s.startswith('$(', i):
-            j = _closing_paren(s, i + 1)
+            j, body = _dollar_paren(s, i)
             w = word()
             w.text += s[i:j + 1]
-            w.subs.append(s[i + 2:j])
+            w.subs += [body] if body is not None else _inner_subs(s, i + 3, j - 1)
             i = j + 1
         elif s.startswith('${', i):
             j = _closing_brace(s, i)
-            word().text += s[i:j + 1]
+            w = word()
+            w.text += s[i:j + 1]
+            w.subs += _inner_subs(s, i + 2, j)
             i = j + 1
         elif c == '`':
             j = _closing_backtick(s, i)
@@ -378,7 +521,9 @@ def commands(s, nested=False, cond=False):
 
 # Wrappers that run another command: name -> options that take a separate argument.
 WRAPPERS = {
-    'sudo': {'-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-T'},
+    'sudo': {'-u', '-g', '-C', '-D', '-h', '-p', '-r', '-R', '-t', '-U', '-T', '--user', '--group',
+             '--close-from', '--chdir', '--host', '--prompt', '--role', '--chroot', '--type',
+             '--other-user', '--command-timeout'},
     'timeout': {'-s', '--signal', '-k', '--kill-after'},
     'nice': {'-n', '--adjustment'},
     'ionice': {'-c', '-n', '-p', '-P', '-u', '--class', '--classdata'},
@@ -391,6 +536,24 @@ WRAPPERS = {
     'flock': {'-w', '--timeout', '-E', '--conflict-exit-code'},
 }
 WRAPPER_POSITIONALS = {'timeout': 1, 'chrt': 1, 'flock': 1}
+
+
+def short_cluster(word, takes):
+    """Read a single-dash option cluster as getopt does: -vt DIR, -nuroot, -0I{}.
+    Return (flags, value, wants_next): one '-x' per letter, up to the first letter in takes,
+    whose value is the rest of the cluster, or the next word when wants_next. A character
+    that cannot be an option letter (the . of sed -i.bak) ends the cluster and stays on the
+    flag before it."""
+    flags = []
+    for k in range(1, len(word)):
+        if flags and not word[k].isalnum():
+            flags[-1] += word[k:]
+            break
+        flags.append('-' + word[k])
+        if flags[-1] in takes:
+            rest = word[k + 1:]
+            return flags, rest or None, not rest
+    return flags, None, False
 
 
 def peel(words):
@@ -418,7 +581,8 @@ def peel(words):
                 i += 1
                 continue
             if t.startswith('-') and len(t) > 1:
-                i += 2 if t in takes else 1
+                wants_next = t in takes if t.startswith('--') else short_cluster(t, takes)[2]
+                i += 2 if wants_next else 1
                 continue
             if positionals:
                 positionals -= 1
@@ -428,34 +592,36 @@ def peel(words):
     return assigns, words[i:]
 
 
-SHELL_VALUE = {'-o', '+o', '-O', '+O', '--rcfile', '--init-file'}
-
-
-def shell_c_body(args):
-    """The command string of bash/sh -c (also -lc, -ec and other clusters holding c), or None."""
+def shell_c_body(args, shell='bash'):
+    """The command string of bash/sh -c (also -lc, -ec and other clusters holding c), or None.
+    -o and -O take a value: bash and dash give each one in a cluster the next word and read
+    on (-euo pipefail, -oc pipefail 'cmd'); zsh reads -o as getopt does (-opipefail)."""
+    getopt = os.path.basename(shell) == 'zsh'
     seen_c = False
     i = 0
     while i < len(args):
         a = args[i]
-        if a in SHELL_VALUE:
-            i += 2
-            continue
-        if a == '--':
+        i += 1
+        if a in ('--rcfile', '--init-file'):
             i += 1
-            continue
-        if re.fullmatch(r'[-+][a-zA-Z]+', a):
-            seen_c = seen_c or (a[0] == '-' and 'c' in a)
-            i += 1
-            continue
-        if a.startswith('--'):
-            i += 1
-            continue
-        return a if seen_c else None
+        elif a in ('--', '-'):
+            return args[i] if seen_c and i < len(args) else None
+        elif re.fullmatch(r'[-+][a-zA-Z]+', a):
+            for k in range(1, len(a)):
+                seen_c = seen_c or a[0] + a[k] == '-c'
+                if a[k] == 'o' or (a[k] == 'O' and not getopt):
+                    if getopt:
+                        i += 0 if a[k + 1:] else 1
+                        break
+                    i += 1
+        elif not a.startswith('--'):
+            return a if seen_c else None
     return None
 
 
 def options_and_operands(args, takes_value=(), stop_at_operand=False):
-    """Split argv tail into (options, operands). Options in takes_value consume the next word."""
+    """Split argv tail into (options, operands). A cluster such as -vt becomes -v, -t; an
+    option in takes_value is followed in options by its value, attached or the next word."""
     opts, operands = [], []
     i = 0
     while i < len(args):
@@ -464,8 +630,14 @@ def options_and_operands(args, takes_value=(), stop_at_operand=False):
             operands.extend(args[i + 1:])
             break
         if a.startswith('-') and len(a) > 1 and not (stop_at_operand and operands):
-            opts.append(a)
-            if a in takes_value and i + 1 < len(args):
+            if a.startswith('--'):
+                flags, value, wants_next = [a], None, a in takes_value
+            else:
+                flags, value, wants_next = short_cluster(a, takes_value)
+            opts.extend(flags)
+            if value is not None:
+                opts.append(value)
+            elif wants_next and i + 1 < len(args):
                 opts.append(args[i + 1])
                 i += 1
         else:
