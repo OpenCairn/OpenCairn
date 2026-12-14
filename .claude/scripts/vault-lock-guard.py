@@ -6,9 +6,11 @@ through OpenCairn's locked writers:
   - Edit, Write, MultiEdit and NotebookEdit aimed at a vault path;
   - the Obsidian MCP tools that write, delete, or change frontmatter or tags
     (their read-only operations pass);
-  - Bash commands that write into the vault directly: output redirection,
-    tee, sed -i, perl -i, cp/mv/install/rsync into the vault, mv or rm of a
-    vault file, truncate, and python code that writes a vault path.
+  - Bash commands that change a note directly: output redirection, tee,
+    sed -i, perl -i, cp/mv/install/rsync into the vault, mv or rm of a vault
+    file, truncate, and python code that writes a vault path. Only notes
+    count here (NOTE_SUFFIXES, or a folder holding one): code, build output
+    and binaries kept in the vault are written by their own tools.
 
 Passes: the locked writers themselves (WRITERS below), reads, git (its own
 .git writes included), text that merely mentions a vault path, and anything
@@ -76,6 +78,37 @@ TRUNCATE_VALUE = {'-s', '--size', '-r', '--reference'}
 SHELLS = {'bash', 'sh', 'zsh', 'dash'}
 PYTHONS = re.compile(r'python(3(\.\d+)?)?\Z')
 UNKNOWN = '\x00'  # stands for the unknowable part of a path
+# Files the shell check protects. Concurrent sessions edit notes; other files in
+# the vault (site code, build output, binaries) are produced by their own tools.
+NOTE_SUFFIXES = ('.md', '.canvas', '.base')
+NOTE_SCAN_LIMIT = 5000  # entries examined when deciding whether a folder holds notes
+
+
+def is_note(target):
+    """True when changing target can change a note: a note file, or a folder holding one.
+    A name hidden behind an unknowable part ($f, $(...)) does not count."""
+    if not target:
+        return False
+    if target.lower().endswith(NOTE_SUFFIXES):
+        return True
+    if UNKNOWN in target or not os.path.isdir(target):
+        return False
+    seen = 0
+    for _root, _dirs, files in os.walk(target):
+        for name in files:
+            if name.lower().endswith(NOTE_SUFFIXES):
+                return True
+        seen += len(files) + len(_dirs)
+        if seen > NOTE_SCAN_LIMIT:
+            return True  # too large to rule out; treat as holding notes
+    return False
+
+
+def into(dest, source, is_dir):
+    """The path a copy or move of source into dest produces."""
+    if dest and is_dir:
+        return os.path.join(dest, os.path.basename(source.rstrip('/')))
+    return dest
 
 
 def deny(reason):
@@ -273,6 +306,9 @@ def command_findings(cmd, scope):
         if prog in ('rsync', 'scp') and remote.match(dest):
             return findings
         dest_in = scope.in_vault(dest)
+        dest_path = scope.path(dest)
+        dest_dir = (target_dir is not None or len(sources) > 1 or dest.endswith('/')
+                    or (dest_path is not None and os.path.isdir(dest_path)))
         if prog == 'mv':
             moved = [s for s in sources if scope.in_vault(s)]
             if moved and dest_in:
@@ -280,9 +316,11 @@ def command_findings(cmd, scope):
             elif moved:
                 findings.append(('delete', 'mv out of the vault', scope.path(moved[0])))
             elif dest_in:
-                findings.append(('copy', 'mv', scope.path(dest)))
+                findings.extend(('copy', 'mv', into(dest_path, s, dest_dir), scope.path(s))
+                                for s in sources)
         elif dest_in:
-            findings.append(('copy', prog, scope.path(dest)))
+            findings.extend(('copy', prog, into(dest_path, s, dest_dir), scope.path(s))
+                            for s in sources)
     elif prog == 'tee':
         for operand in sh.options_and_operands(args)[1]:
             hit('text', 'tee', operand)
@@ -365,6 +403,9 @@ def check(event):
             findings = bash_findings(command, Scope(vault, cwd))
         except (sh.ParseError, RecursionError):
             return None
+        # A copied folder counts when the source folder holds notes.
+        findings = [f[:3] for f in findings
+                    if is_note(f[2]) or (len(f) > 3 and f[3] and is_note(f[3]))]
         if not findings:
             return None
         lines, kinds = [], []
@@ -374,7 +415,7 @@ def check(event):
                 lines.append(line)
             if kind not in kinds:
                 kinds.append(kind)
-        return ('Vault write lock: this command writes inside the vault without the lock (%s). %s%s'
+        return ('Vault write lock: this command changes a note without the lock (%s). %s%s'
                 % ('; '.join(lines[:5]), ' '.join(FIXES[k] for k in kinds), TAIL))
     return None
 

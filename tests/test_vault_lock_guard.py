@@ -111,26 +111,31 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied('truncate -s 0 "$VAULT_PATH/Notes/a.md"', 'truncate')
 
     def test_copies_moves_and_deletes(self):
-        reason = self.bash_denied('cp /tmp/scan.pdf "$VAULT_PATH/Notes/"', 'cp', 'locked-ingress.sh')
+        reason = self.bash_denied('cp /tmp/scan.md "$VAULT_PATH/Notes/"', 'cp', 'locked-ingress.sh')
         self.assertIn(str(SCRIPTS / 'locked-ingress.sh'), reason)
-        self.bash_denied('rsync -a build/ "$VAULT_PATH/Notes/site/"', 'rsync')
-        self.bash_denied('install -m 644 tool.sh "$VAULT_PATH/Notes/tool.sh"', 'install')
-        self.bash_denied('mv ~/Downloads/paper.pdf "$VAULT_PATH/Notes/"', 'locked-ingress.sh')
+        drafts = self.outside / 'drafts'
+        drafts.mkdir()
+        (drafts / 'a.md').write_text('x')
+        self.bash_denied('rsync -a "%s/" "$VAULT_PATH/Notes/drafts/"' % drafts, 'rsync')
+        self.bash_denied('install -m 644 page.md "$VAULT_PATH/Notes/page.md"', 'install')
+        self.bash_denied('mv ~/Downloads/paper.canvas "$VAULT_PATH/Notes/"', 'locked-ingress.sh')
+        (self.vault / 'Notes/Old.md').write_text('x')
+        self.bash_denied('rm -r "$VAULT_PATH/Notes"', 'rm')
         self.bash_denied('mv "Notes/Reply - draft.md" "Notes/Reply - sent.md"', '--move', cwd=self.vault)
         self.bash_denied('rm "$VAULT_PATH/Notes/Old note.md"', 'rm', 'ask the user')
         self.bash_denied('mv "$VAULT_PATH/Notes/a.md" /tmp/a.md', 'out of the vault')
 
     def test_python_writes(self):
-        self.bash_denied("python3 - <<'EOF'\np = 'Notes/page.html'\ns = open(p).read()\n"
+        self.bash_denied("python3 - <<'EOF'\np = 'Notes/page.md'\ns = open(p).read()\n"
                          "open(p, 'w').write(s.replace('a', 'b'))\nEOF", 'python code', cwd=self.vault)
         self.bash_denied('python3 -c "from pathlib import Path; '
                          'Path(\'$VAULT_PATH/Notes/a.md\').write_text(\'x\')"', 'python code')
         self.bash_denied("python3 -I - <<'EOF'\nimport shutil\n"
-                         "shutil.copy('/tmp/a.png', '%s/Notes/a.png')\nEOF" % self.vault)
+                         "shutil.copy('/tmp/a.md', '%s/Notes/a.md')\nEOF" % self.vault)
 
     def test_tracked_variables_directories_and_subshells(self):
         self.bash_denied('V="%s"; f="$V/Notes/a.md"; echo hi > "$f"' % self.vault)
-        self.bash_denied('for f in a.png b.png; do cp "$f" "$VAULT_PATH/Notes/$f"; done', 'cp')
+        self.bash_denied('cp a.md b.md "$VAULT_PATH/Notes/"', 'cp')
         self.bash_denied('(cd "$VAULT_PATH/Notes" && echo x > a.md)')
         self.bash_denied('cd "$VAULT_PATH" && echo x > Notes/a.md')
         self.bash_denied("bash -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
@@ -161,6 +166,18 @@ class VaultLockGuard(unittest.TestCase):
                          "open('/tmp/copy.md', 'w').write(s)\nEOF" % self.vault)
         self.bash_passed("python3 - <<'EOF'\nt = '\\n'.join(lines)\nt = t.replace('a', 'b')\nEOF",
                          cwd=self.vault)
+
+    def test_non_note_files_in_the_vault_pass(self):
+        site = self.vault / 'Projects/site'
+        site.mkdir(parents=True)
+        (site / 'app.js').write_text('x')
+        self.bash_passed('cp /tmp/scan.pdf "$VAULT_PATH/Notes/"')
+        self.bash_passed('rsync -a build/ "$VAULT_PATH/Projects/site/public/"')
+        self.bash_passed('cd "$VAULT_PATH/Projects/site" && npm run build > build.log 2>&1')
+        self.bash_passed('sed -i s/a/b/ "$VAULT_PATH/Projects/site/app.js"')
+        self.bash_passed("python3 - <<'EOF'\nopen('%s/Projects/site/index.html', 'w').write('x')\nEOF"
+                         % self.vault)
+        self.bash_passed('rm -r "$VAULT_PATH/Projects/site"')
 
     def test_git_and_its_internals_pass(self):
         self.bash_passed('git -C "$VAULT_PATH" add -- Notes/a.md && git -C "$VAULT_PATH" commit -m x')
