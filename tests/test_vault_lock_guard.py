@@ -140,6 +140,15 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied('cd "$VAULT_PATH" && echo x > Notes/a.md')
         self.bash_denied("bash -c 'echo x >> \"$VAULT_PATH/Notes/a.md\"'")
 
+    def test_parameter_expansion_forms_resolve_the_variable(self):
+        self.bash_denied('sed -i s/a/b/ "${VAULT_PATH:?VAULT_PATH not set}/01 Now/This Week.md"', 'sed -i')
+        self.bash_denied('echo x >> "${VAULT_PATH:-/nowhere}/Notes/a.md"')
+        self.bash_denied('echo x >> "${VAULT_PATH-/nowhere}/Notes/a.md"')
+        self.bash_denied('EMPTY=; echo x > "${EMPTY:=$VAULT_PATH}/Notes/a.md"')
+        self.bash_denied('W=1; echo x > "${W:+$VAULT_PATH}/Notes/a.md"')
+        self.bash_passed('echo x > "${UNSET_THING:-$VAULT_PATH}/Notes/a.md"')
+        self.bash_passed('W=; echo x > "${W:+$VAULT_PATH}/Notes/a.md"')
+
     # Bash: passed -----------------------------------------------------------------------
 
     def test_locked_writers_pass(self):

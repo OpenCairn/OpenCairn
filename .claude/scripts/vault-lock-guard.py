@@ -143,6 +143,20 @@ class Scope:
         def var(m):
             name = m.group(1) or m.group(2)
             return self.vars.get(name, UNKNOWN) if name else UNKNOWN
+
+        def param(m):
+            """${VAR:?msg}, ${VAR:-word}, ${VAR:=word}, ${VAR:+word} and their colon-less forms."""
+            name, op, word = m.group(1), m.group(2), m.group(3)
+            if name not in self.vars:
+                return UNKNOWN
+            value = self.vars[name]
+            empty = value == '' if op.startswith(':') else False
+            if op.endswith('+'):
+                return '' if empty else self.expand(word)
+            if op.endswith(('-', '=')) and empty:
+                return self.expand(word)
+            return value
+        text = re.sub(r'\$\{([A-Za-z_]\w*)(:?[-=?+])([^}]*)\}', param, text)
         text = re.sub(r'\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)|\$\{[^}]*\}|\$[\d@*#?!$-]', var, text)
         if text == '~' or text.startswith('~/'):
             text = str(Path.home()) + text[1:]
