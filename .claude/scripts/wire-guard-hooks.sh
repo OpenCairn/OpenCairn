@@ -21,7 +21,9 @@
 #   wire-guard-hooks.sh --remove   # remove them
 #
 # Honours CLAUDE_CONFIG_DIR (defaults to ~/.claude). Requires jq.
-# Platform: Linux, macOS, Windows (Git Bash).
+# Platform: Linux, macOS. Windows is untested and unsupported: native Windows
+# Python does not read Git Bash's /c/... paths as absolute, so the vault guard
+# could not place them.
 
 set -euo pipefail
 

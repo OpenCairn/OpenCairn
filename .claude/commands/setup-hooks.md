@@ -109,7 +109,9 @@ They exist because written rules alone did not stop these mistakes from recurrin
 shell parser, not a shell. They miss writes they cannot see (a script file that writes the
 vault, `curl -o`, `xargs rm`, other interpreters), and they leave files other than notes
 unguarded, although `_shared-rules.md` §5 still asks for the lock on those. A command the parser cannot read passes.
-The hook subprocess needs `VAULT_PATH`, as for the MCP adapter above. If you already run your
+The guard set supports Linux and macOS only; on Windows, native Python does not read Git
+Bash's `/c/...` paths as absolute, so vault paths would go unrecognised. The hook subprocess
+needs `VAULT_PATH`, as for the MCP adapter above. If you already run your
 own vault-lock hook, remove it after wiring this set: two owners of one rule drift apart.
 
 ## Steps
