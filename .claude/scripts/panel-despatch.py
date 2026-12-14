@@ -455,12 +455,16 @@ def cmd_run(args):
             del procs[seat]
             _finish(stem, seat, code, time.monotonic() - t0[seat])
             if seat == "gemini" and route["route"] == "agy":
-                usable = _agy_result(stem)
-                if not usable and not stopped and deadline - time.monotonic() >= FALLBACK_MIN_SECONDS:
+                usable, why = _agy_result(stem, code)
+                if not usable:
                     tail = (_read(stem("gemini", "err")) or "").splitlines()[-1:]
-                    _fall_back(run_dir, stem, route, f"exit {code}, no review" + (f": {tail[0][:200]}" if tail else ""))
-                    print("gemini: agy returned no review; falling back to the gemini CLI", flush=True)
-                    start("gemini", _gemini_command(run_dir, state))
+                    why += f": {tail[0][:200]}" if tail else ""
+                    if not stopped and deadline - time.monotonic() >= FALLBACK_MIN_SECONDS:
+                        _fall_back(run_dir, stem, route, why)
+                        print("gemini: agy returned no usable review; falling back to the gemini CLI", flush=True)
+                        start("gemini", _gemini_command(run_dir, state))
+                    else:
+                        _no_fallback(stem, why)
         if procs:
             time.sleep(0.5)
 
@@ -530,8 +534,10 @@ def _agy_command(run_dir, state, timeout):
     return cmd, None, "json"
 
 
-def _agy_result(stem):
-    """Writes agy's review to gemini.out and its conversation id to gemini.sessions; True when there is a review."""
+def _agy_result(stem, code):
+    """(usable, why). A review is usable only from a clean turn: exit 0, status SUCCESS, no error and no denied
+    actions. agy ends a turn early when it is refused an action it cannot ask about headless, and still exits 0 with
+    SUCCESS and the partial text. A usable review goes to gemini.out; any other text is kept in gemini.agy.out."""
     raw = _read(stem("gemini", "json")) or ""
     data = None
     for chunk in [raw] + raw.splitlines()[::-1]:
@@ -542,12 +548,35 @@ def _agy_result(stem):
             continue
     data = data if isinstance(data, dict) else {}
     review = data.get("response") if isinstance(data.get("response"), str) else ""
-    with open(stem("gemini", "out"), "w", encoding="utf-8") as fh:
-        fh.write(review)
+    problems = [f"exit {code}"] if code != 0 else []
+    if not data:
+        problems.append("no JSON result")
+    else:
+        if data.get("status") != "SUCCESS":
+            problems.append(f"status {data.get('status')}")
+        if data.get("error"):
+            problems.append(f"error {str(data['error'])[:200]}")
+        denied = data.get("denied_actions") if isinstance(data.get("denied_actions"), list) else []
+        if denied:
+            names = sorted({str(d.get("action", "?")) if isinstance(d, dict) else str(d) for d in denied})
+            problems.append(f"denied {', '.join(names)}")
+        if not review.strip():
+            problems.append("empty response")
+    usable = not problems
+    if review.strip() or usable:
+        with open(stem("gemini" if usable else "gemini.agy", "out"), "w", encoding="utf-8") as fh:
+            fh.write(review)
     if data.get("conversation_id"):
         with open(stem("gemini", "sessions"), "w", encoding="utf-8") as fh:
             fh.write(f"{data['conversation_id']}\n")
-    return bool(review.strip())
+    return usable, "; ".join(problems)
+
+
+def _no_fallback(stem, why):
+    """Records an unusable agy result that cannot fall back, so status names it as the seat's failure."""
+    with open(stem("gemini", "err"), "a", encoding="utf-8") as fh:
+        fh.write(f"panel-despatch: agy gave no usable review ({why}); any text it gave is in "
+                 f"{os.path.basename(stem('gemini.agy', 'out'))}\n")
 
 
 def _fall_back(run_dir, stem, route, why):

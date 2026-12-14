@@ -20,6 +20,7 @@ log="$FAKE_LOG/$name"
 if [ "$1" = "--version" ]; then echo "$name 9.9.9"; exit 0; fi
 if [ "$1" = "--list-sessions" ]; then echo "  7. earlier review [aaaa]"; echo "  8. this review [bbbb]"; exit 0; fi
 printf '%s\\n' "$@" > "$log.args"
+echo run >> "$log.calls"
 pwd > "$log.cwd"
 echo "$GEMINI_CLI_TRUST_WORKSPACE" > "$log.trust"
 cat > "$log.stdin"
@@ -67,6 +68,7 @@ if args[:1] == ["usage"]:
         {"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 1}]}]}}}))
     sys.exit(0)
 open(log + ".args", "w").write("\\n".join(args) + "\\n")
+open(log + ".calls", "a").write("run\\n")
 open(log + ".cwd", "w").write(os.getcwd() + "\\n")
 open(log + ".stdin", "w").write(sys.stdin.read())
 prompt = next(a for a in args if a.startswith("--print="))
@@ -75,7 +77,16 @@ if os.environ.get("FAKE_AGY_SLEEP"):
     time.sleep(30)
 if os.environ.get("FAKE_AGY_FAIL"):
     print("Error: weekly quota exhausted", file=sys.stderr); sys.exit(1)
-print(json.dumps({"conversation_id": "conv-0123", "status": "SUCCESS", "response": "review from agy\\n"}))
+result, code = {"conversation_id": "conv-0123", "status": "SUCCESS", "response": "review from agy\\n"}, 0
+shape = os.environ.get("FAKE_AGY_SHAPE")
+if shape == "denied":  # a read it could not ask about headless cut the turn short
+    result.update(response="Starting review: the plan has", denied_actions=[{"action": "read_file"}])
+elif shape == "empty":
+    result.update(response="")
+elif shape == "exit":
+    result.update(response="half a review"); code = 2
+print(json.dumps(result))
+sys.exit(code)
 """
 
 
@@ -119,6 +130,10 @@ class PanelDespatch(unittest.TestCase):
         path = self.bin / "agy"
         path.write_text(FAKE_AGY)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def calls(self, name):
+        path = self.log / f"{name}.calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def route_of(self, run):
         return json.loads((run / "gemini.route").read_text())
@@ -379,11 +394,32 @@ class PanelDespatch(unittest.TestCase):
         self.assertEqual("1\n", (run / "gemini.agy.exit").read_text())
         self.assertIn("quota exhausted", (run / "gemini.agy.err").read_text())
         self.assertEqual("gemini-test-pro(api)\n", (run / "gemini.model").read_text())
-        why = "gemini: gemini CLI, gemini-test-pro (fell back after agy failed: exit 1, no review: " \
+        why = "gemini: gemini CLI, gemini-test-pro (fell back after agy failed: exit 1; no JSON result: " \
               "Error: weekly quota exhausted)"
         self.assertIn(why, out.stdout)
         self.assertIn(why, self.run_script("status", run).stdout)
         self.assertIn("8. this review", out.stdout)  # the gemini CLI's session rows
+        self.assertEqual(["run"], self.calls("gemini"))  # the fallback ran exactly once
+
+    def assert_fell_back_from(self, shape, why, kept):
+        self.fake_agy()
+        run = self.prepare(seats="gemini")
+        out = self.run_script("run", run, FAKE_AGY_SHAPE=shape)
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("review from gemini\n", (run / "gemini.out").read_text())
+        self.assertEqual(kept, (run / "gemini.agy.out").read_text() if kept else (run / "gemini.agy.out").exists())
+        self.assertIn(f"(fell back after agy failed: {why})", out.stdout)
+        self.assertEqual(["run"], self.calls("agy"))
+        self.assertEqual(["run"], self.calls("gemini"))
+
+    def test_a_turn_cut_short_by_a_denied_action_is_not_a_review(self):
+        self.assert_fell_back_from("denied", "denied read_file", "Starting review: the plan has")
+
+    def test_an_empty_response_is_not_a_review(self):
+        self.assert_fell_back_from("empty", "empty response", False)
+
+    def test_a_response_with_a_failing_exit_is_not_a_review(self):
+        self.assert_fell_back_from("exit", "exit 2", "half a review")
 
     def test_agy_timeout_is_recorded_without_a_fallback(self):
         self.fake_agy()
