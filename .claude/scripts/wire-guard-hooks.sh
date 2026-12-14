@@ -43,8 +43,14 @@ fi
 
 CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 SETTINGS="$CONFIG_DIR/settings.json"
-VAULT_CMD="python3 \"$SCRIPT_DIR/vault-lock-guard.py\""
-BASH_CMD="python3 \"$SCRIPT_DIR/bash-guard.py\""
+# "|| true": a PreToolUse command that exits 2 blocks the tool call, and python
+# exits 2 when the script is missing, so a moved or deleted install would refuse
+# every Edit, Write and Bash call. A deny is JSON on stdout with exit 0, which
+# "|| true" leaves alone; a missing or crashing script now fails open.
+LEGACY_VAULT_CMD="python3 \"$SCRIPT_DIR/vault-lock-guard.py\""
+LEGACY_BASH_CMD="python3 \"$SCRIPT_DIR/bash-guard.py\""
+VAULT_CMD="$LEGACY_VAULT_CMD || true"
+BASH_CMD="$LEGACY_BASH_CMD || true"
 VAULT_MATCHER='^(Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__obsidian__obsidian_.*)$'
 BASH_MATCHER='^Bash$'
 
@@ -75,8 +81,18 @@ fi
 
 TMP=$(mktemp "${SETTINGS}.tmp.XXXXXX")
 
+STRIP_DEF='
+    # Remove the command from every matcher block in the event, then drop any matcher
+    # block left with an empty hooks array (inert — safe regardless of who created it).
+    def strip($event; $cmd):
+      if (.hooks[$event]? | type) == "array"
+      then .hooks[$event] |= ( map(.hooks |= map(select(.command != $cmd)))
+                               | map(select((.hooks | length) > 0)) )
+      else . end;'
+
 if [ "$MODE" = "add" ]; then
-  jq --arg vault "$VAULT_CMD" --arg bash "$BASH_CMD" --arg vm "$VAULT_MATCHER" --arg bm "$BASH_MATCHER" '
+  jq --arg vault "$VAULT_CMD" --arg bash "$BASH_CMD" --arg vm "$VAULT_MATCHER" --arg bm "$BASH_MATCHER" \
+     --arg lvault "$LEGACY_VAULT_CMD" --arg lbash "$LEGACY_BASH_CMD" "$STRIP_DEF"'
     # Add {type,command,timeout} under .hooks[event] for the given matcher.
     # Idempotent: keyed on the command STRING, so a future timeout change does not
     # create a duplicate. Appends to an existing matcher block; creates one if absent.
@@ -90,20 +106,19 @@ if [ "$MODE" = "add" ]; then
               then .hooks += [{type:"command", command:$cmd, timeout:$timeout}] else . end)
         else .hooks[$event] += [{matcher:$matcher, hooks:[{type:"command", command:$cmd, timeout:$timeout}]}]
         end;
-    add_hook("PreToolUse"; $vm; $vault; 10)
+    # Earlier wiring lacked "|| true"; replace it rather than run both.
+    strip("PreToolUse"; $lvault)
+    | strip("PreToolUse"; $lbash)
+    | add_hook("PreToolUse"; $vm; $vault; 10)
     | add_hook("PreToolUse"; $bm; $bash; 10)
   ' "$SETTINGS" > "$TMP"
 else
-  jq --arg vault "$VAULT_CMD" --arg bash "$BASH_CMD" '
-    # Remove the command from every matcher block in the event, then drop any matcher
-    # block left with an empty hooks array (inert — safe regardless of who created it).
-    def strip($event; $cmd):
-      if (.hooks[$event]? | type) == "array"
-      then .hooks[$event] |= ( map(.hooks |= map(select(.command != $cmd)))
-                               | map(select((.hooks | length) > 0)) )
-      else . end;
+  jq --arg vault "$VAULT_CMD" --arg bash "$BASH_CMD" \
+     --arg lvault "$LEGACY_VAULT_CMD" --arg lbash "$LEGACY_BASH_CMD" "$STRIP_DEF"'
     strip("PreToolUse"; $vault)
     | strip("PreToolUse"; $bash)
+    | strip("PreToolUse"; $lvault)
+    | strip("PreToolUse"; $lbash)
   ' "$SETTINGS" > "$TMP"
 fi
 

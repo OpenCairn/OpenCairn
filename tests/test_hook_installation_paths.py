@@ -143,8 +143,8 @@ class HookInstallation(unittest.TestCase):
             rows = json.loads(settings.read_text())['hooks']['PreToolUse']
             commands = {h['command']: row['matcher'] for row in rows for h in row['hooks']}
             scripts = ROOT / '.claude/scripts'
-            vault = 'python3 "' + str(scripts / 'vault-lock-guard.py') + '"'
-            bash = 'python3 "' + str(scripts / 'bash-guard.py') + '"'
+            vault = 'python3 "' + str(scripts / 'vault-lock-guard.py') + '" || true'
+            bash = 'python3 "' + str(scripts / 'bash-guard.py') + '" || true'
             self.assertEqual(commands[bash], '^Bash$')
             for tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash',
                          'mcp__obsidian__obsidian_delete_note'):
@@ -156,6 +156,54 @@ class HookInstallation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = json.loads(settings.read_text())['hooks']['PreToolUse']
             self.assertEqual([h['command'] for row in rows for h in row['hooks']], ['foreign-pre-tool-check'])
+
+    def test_guard_commands_fail_open_without_swallowing_a_deny(self):
+        # A missing PreToolUse script exits 2, which blocks every matched tool call.
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / 'cfg'
+            scripts = Path(d) / 'install/scripts'
+            shutil.copytree(ROOT / '.claude/scripts', scripts)
+            env = fixture_env(d, cfg)
+            wire = scripts / 'wire-guard-hooks.sh'
+            subprocess.run([str(wire)], env=env, capture_output=True, check=True)
+            rows = json.loads((cfg / 'settings.json').read_text())['hooks']['PreToolUse']
+            commands = [h['command'] for row in rows for h in row['hooks']]
+            self.assertEqual(len(commands), 2)
+            event = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                                'tool_input': {'command': 'git add -A'}, 'cwd': d})
+            bash_cmd = next(c for c in commands if 'bash-guard.py' in c)
+            live = subprocess.run(['sh', '-c', bash_cmd], input=event, text=True,
+                                  capture_output=True, env=env)
+            self.assertEqual(live.returncode, 0, live.stderr)
+            self.assertEqual(json.loads(live.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+            (scripts / 'bash-guard.py').unlink()
+            (scripts / 'vault-lock-guard.py').unlink()
+            for command in commands:
+                gone = subprocess.run(['sh', '-c', command], input=event, text=True,
+                                      capture_output=True, env=env)
+                self.assertEqual(gone.returncode, 0, gone.stderr)
+                self.assertEqual(gone.stdout, '')
+
+    def test_guard_rewire_replaces_commands_wired_without_fail_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / 'cfg'; cfg.mkdir()
+            scripts = ROOT / '.claude/scripts'
+            legacy = ['python3 "%s"' % (scripts / 'vault-lock-guard.py'),
+                      'python3 "%s"' % (scripts / 'bash-guard.py')]
+            (cfg / 'settings.json').write_text(json.dumps({'hooks': {'PreToolUse': [
+                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in legacy]}]}}))
+            env = fixture_env(d, cfg)
+            wire = scripts / 'wire-guard-hooks.sh'
+            result = subprocess.run([str(wire)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads((cfg / 'settings.json').read_text())['hooks']['PreToolUse']
+            commands = [h['command'] for row in rows for h in row['hooks']]
+            self.assertEqual(sorted(commands), sorted(c + ' || true' for c in legacy))
+            (cfg / 'settings.json').write_text(json.dumps({'hooks': {'PreToolUse': [
+                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': c} for c in legacy]}]}}))
+            result = subprocess.run([str(wire), '--remove'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads((cfg / 'settings.json').read_text())['hooks']['PreToolUse'], [])
 
 
 if __name__ == '__main__':unittest.main()
