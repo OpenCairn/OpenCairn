@@ -231,6 +231,8 @@ def scan(command, whole, nested=False, depth=0, remote=False):
             shown = repr(pattern) if pattern else ''
             if not full or bracketed(pattern, whole, every=prog == 'pgrep'):
                 continue
+            if any(re.fullmatch(r'-[a-zA-Z]*x[a-zA-Z]*', x) or x == '--exact' for x in argv[1:]):
+                continue  # -x: the whole command line must equal the pattern, and the shell's does not
             if remote and not lasting:
                 continue  # no shell on that host holds the pattern
             if prog == 'pkill':

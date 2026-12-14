@@ -153,6 +153,7 @@ class BashGuard(unittest.TestCase):
         self.warned('while true; do pgrep -f job.py; sleep 1; done', 'pgrep -f')
         self.passed("pkill -f '[s]erver --port 8799'; sleep 1")
         self.passed("pkill -f '^python3 server.py'")
+        self.passed("pkill -x -f 'uv cache clean' 2>/dev/null; pgrep -xf 'uv cache clean' && echo up")
         self.passed("if pgrep -f '[j]ob.py' >/dev/null; then echo up; fi")
         self.passed("pgrep -af 'job.py' | grep -v pgrep")
 
