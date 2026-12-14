@@ -365,9 +365,21 @@ class PanelDespatch(unittest.TestCase):
                            PANEL_AGY_MODEL="gemini-4-carbon-high")
         self.assertEqual({"route": "agy", "model": "gemini-4-carbon-high"},
                          {k: self.route_of(run)[k] for k in ("route", "model")})
-        bad = self.run_script("prepare", "--brief", self.brief, "--seats", "gemini", PANEL_AGY_MIN_5H="lots")
-        self.assertEqual(2, bad.returncode)
-        self.assertIn("PANEL_AGY_MIN_5H", bad.stderr)
+
+    def test_a_floor_that_is_not_a_percentage_falls_back_to_its_default(self):
+        self.fake_agy()
+        for bad in ("lots", "nan", "inf", "150", "-1"):
+            out = self.run_script("prepare", "--brief", self.brief, "--target", self.target, "--seats", "gemini",
+                                  FAKE_WEEKLY="0.2", PANEL_AGY_MIN_WEEKLY=bad)
+            self.assertEqual(0, out.returncode, out.stderr)
+            self.assertIn(f"warning: PANEL_AGY_MIN_WEEKLY='{bad}' is not a percentage from 0 to 100; using 25",
+                          out.stderr)
+            self.assertIn("(agy skipped: weekly 20% < 25%)", out.stdout)
+
+    def test_a_quota_equal_to_its_floor_clears_it(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini", FAKE_WEEKLY="0.29", PANEL_AGY_MIN_WEEKLY="29")  # 0.29 * 100 < 29 in floats
+        self.assertEqual("agy", self.route_of(run)["route"])
 
     def test_api_route_when_agy_is_missing_or_its_usage_unreadable(self):
         run = self.prepare(seats="gemini")

@@ -29,9 +29,10 @@ status   Per seat: returned, failed, running, missing or pending, with the file 
 Gemini seat routes:
   agy  The Antigravity CLI on its subscription quota: used when agy is on PATH, `agy usage` parses, and the Gemini
        weekly and five-hour quota remaining are at or above PANEL_AGY_MIN_WEEKLY (default 25) and PANEL_AGY_MIN_5H
-       (default 10) per cent. Model PANEL_AGY_MODEL (default gemini-4-neon-high). Read-only by deny rules passed
-       with --settings (agy-ro-settings.json): file writes and edits, shell commands, MCP tools, browser actions, and
-       reads of the run directory (agy otherwise reads temp directories as well as its workspace).
+       (default 10) per cent; a floor that is not a number from 0 to 100 is ignored with a warning. Model
+       PANEL_AGY_MODEL (default gemini-4-neon-high). Read-only by deny rules passed with --settings
+       (agy-ro-settings.json): file writes and edits, shell commands, MCP tools, browser actions, and reads of the run
+       directory (agy otherwise reads temp directories as well as its workspace).
        A review counts only from a clean turn (exit 0, status SUCCESS, no error, no denied actions). Without one,
        run falls back once to the api route and records why, unless run was stopped, under 60 s remain, agy was
        forced or the gemini CLI is missing: then the seat fails and the route line names the reason.
@@ -160,9 +161,13 @@ def _env_percent(name, default):
     if not raw:
         return default
     try:
-        return float(raw.rstrip("%"))
+        value = float(raw.rstrip("%"))
     except ValueError:
-        die(f"{name} must be a percentage, got {raw!r}")
+        value = math.nan
+    if not 0 <= value <= 100:  # also false for NaN
+        print(f"warning: {name}={raw!r} is not a percentage from 0 to 100; using {default:g}", file=sys.stderr)
+        return default
+    return value
 
 
 def _agy_quota():
@@ -181,7 +186,7 @@ def _agy_quota():
             if str(group.get("name", "")).lower().startswith("gemini"):
                 for bucket in group.get("buckets", []):
                     if bucket.get("window") in ("weekly", "5h"):
-                        quota[bucket["window"]] = float(bucket["remaining_fraction"]) * 100
+                        quota[bucket["window"]] = round(float(bucket["remaining_fraction"]) * 100, 6)
     except (ValueError, KeyError, TypeError, AttributeError):
         quota = {}
     if len(quota) < 2:  # the tab-separated text form: group, bucket, NN%, reset time
@@ -192,7 +197,7 @@ def _agy_quota():
                 window = "weekly" if "weekly" in cols[1].lower() else "5h" if "five hour" in cols[1].lower() else None
                 if window:
                     quota[window] = float(m.group(1))
-    return quota if len(quota) == 2 else None
+    return quota if len(quota) == 2 and all(math.isfinite(v) for v in quota.values()) else None
 
 
 def choose_gemini_route():
@@ -201,8 +206,6 @@ def choose_gemini_route():
     forced = os.environ.get("PANEL_GEMINI_ROUTE", "").strip().lower()
     if forced not in ("", "api", "agy"):
         die(f"PANEL_GEMINI_ROUTE takes api or agy, got {forced!r}")
-    floors = {"weekly": _env_percent("PANEL_AGY_MIN_WEEKLY", AGY_MIN_WEEKLY),
-              "5h": _env_percent("PANEL_AGY_MIN_5H", AGY_MIN_5H)}
     api = {"route": "api", "model": _api_model()}
     has_gemini = shutil.which("gemini") is not None
     if forced == "api":
@@ -217,6 +220,8 @@ def choose_gemini_route():
     agy = {"route": "agy", "model": os.environ.get("PANEL_AGY_MODEL", "").strip() or AGY_MODEL, "quota": quota}
     if forced == "agy":
         return dict(agy, forced=True)
+    floors = {"weekly": _env_percent("PANEL_AGY_MIN_WEEKLY", AGY_MIN_WEEKLY),
+              "5h": _env_percent("PANEL_AGY_MIN_5H", AGY_MIN_5H)}
     if quota is None:
         why = "agy usage unreadable"
     else:
