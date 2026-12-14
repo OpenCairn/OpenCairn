@@ -8,7 +8,9 @@ through OpenCairn's locked writers:
     (their read-only operations pass);
   - Bash commands that change a note directly: output redirection, tee,
     sed -i, perl -i, cp/mv/install/rsync into the vault, mv or rm of a vault
-    file, truncate, and python code that writes a vault path. Only notes
+    file (glob patterns are expanded first), rsync --delete or
+    --remove-source-files on a vault folder, find -delete or -exec rm under
+    the vault, truncate, and python code that writes a vault path. Only notes
     count here (NOTE_SUFFIXES, or a folder holding one): code, build output
     and binaries kept in the vault are written by their own tools.
 
@@ -21,6 +23,7 @@ Wire with wire-guard-hooks.sh (see /setup-hooks). Output follows the
 PreToolUse contract: a deny prints hookSpecificOutput.permissionDecision
 "deny" with a reason; a pass prints nothing.
 """
+import glob
 import json
 import os
 from pathlib import Path
@@ -102,6 +105,19 @@ def is_note(target):
         if seen > NOTE_SCAN_LIMIT:
             return True  # too large to rule out; treat as holding notes
     return False
+
+
+def find_spares_notes(expr):
+    """True when a find expression cannot select a note: every -name/-iname pattern ends in a
+    fixed suffix other than a note's, with no -o to add another branch, or it selects only
+    empty directories."""
+    if '-empty' in expr and any(a == '-type' and b == 'd' for a, b in zip(expr, expr[1:])):
+        return True
+    names = [b for a, b in zip(expr, expr[1:]) if a in ('-name', '-iname')]
+    if not names or {'-o', '-or', ','} & set(expr):
+        return False
+    return all(not n.endswith(('*', '?', ']')) and not n.lower().endswith(NOTE_SUFFIXES)
+               for n in names)
 
 
 def into(dest, source, is_dir):
@@ -306,8 +322,13 @@ def command_findings(cmd, scope):
         opts, operands = sh.options_and_operands(args, value)
         if prog == 'install' and ('-d' in opts or '--directory' in opts):
             return findings
+        if prog == 'rsync' and any(o == '--dry-run' or re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', o)
+                                   for o in opts):
+            return findings
         target_dir = None
         for i, o in enumerate(opts):
+            if prog in ('rsync', 'scp'):
+                break  # rsync -t is --times; neither takes a target-directory option
             if o in ('-t', '--target-directory') and i + 1 < len(opts):
                 target_dir = opts[i + 1]
             elif o.startswith('--target-directory='):
@@ -317,6 +338,15 @@ def command_findings(cmd, scope):
         dest = target_dir if target_dir is not None else operands[-1]
         sources = operands if target_dir is not None else operands[:-1]
         remote = re.compile(r'^[^/]*:')
+        if prog == 'rsync':
+            # These remove files rather than copy them: judge the folder itself, since a
+            # wipe adds nothing for a copy check to see (an empty source, for one).
+            if '--remove-source-files' in opts:
+                findings.extend(('delete', 'rsync --remove-source-files', scope.path(s))
+                                for s in sources if scope.in_vault(s))
+            if (any(o == '--del' or o.startswith('--delete') for o in opts)
+                    and not remote.match(dest) and scope.in_vault(dest)):
+                findings.append(('delete', 'rsync --delete', scope.path(dest)))
         if prog in ('rsync', 'scp') and remote.match(dest):
             return findings
         dest_in = scope.in_vault(dest)
@@ -356,8 +386,33 @@ def command_findings(cmd, scope):
             hit('text', 'truncate', operand)
     elif prog in ('rm', 'unlink', 'shred'):
         for operand in sh.options_and_operands(args)[1]:
-            if not re.fullmatch(r'\..+\.lock', os.path.basename(operand)):  # lock files, not notes
-                hit('delete', prog, operand)
+            if re.fullmatch(r'\..+\.lock', os.path.basename(operand)):  # lock files, not notes
+                continue
+            target = scope.path(operand)
+            if target and UNKNOWN not in target and re.search(r'[*?[]', operand):
+                # The shell expands the pattern; judge what it matches, as rm will see it.
+                matches = [m for m in sorted(glob.glob(target)) if scope.inside(m)]
+                if matches:
+                    findings.append(('delete', prog, next((m for m in matches if is_note(m)),
+                                                          matches[0])))
+                    continue
+            hit('delete', prog, operand)
+    elif prog == 'find':
+        roots, i = [], 0
+        while i < len(args) and (args[i] in ('-H', '-L', '-P', '-D') or re.fullmatch(r'-O\d', args[i])):
+            i += 2 if args[i] == '-D' else 1
+        while i < len(args) and not args[i].startswith(('-', '(', '!', ',')):
+            roots.append(args[i])
+            i += 1
+        expr = args[i:]
+        removers = [expr[k + 1] for k, a in enumerate(expr[:-1])
+                    if a in ('-exec', '-execdir', '-ok', '-okdir')]
+        what = ('find -delete' if '-delete' in expr else
+                'find -exec rm' if any(os.path.basename(r) in ('rm', 'unlink', 'shred')
+                                       for r in removers) else None)
+        if what and not find_spares_notes(expr):
+            for root in roots or ['.']:
+                hit('delete', what, root)
     elif PYTHONS.match(prog):
         code = None
         if '-c' in args:

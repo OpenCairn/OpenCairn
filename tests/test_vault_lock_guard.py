@@ -125,6 +125,44 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied('rm "$VAULT_PATH/Notes/Old note.md"', 'rm', 'ask the user')
         self.bash_denied('mv "$VAULT_PATH/Notes/a.md" /tmp/a.md', 'out of the vault')
 
+    def test_folder_wipes_judge_the_folder_itself(self):
+        travel = self.vault / '04 Areas/Travel'
+        travel.mkdir(parents=True)
+        (travel / 'Trip.md').write_text('x')
+        empty = self.outside / 'empty'
+        empty.mkdir()
+        self.bash_denied('rsync -a --delete "%s/" "$VAULT_PATH/04 Areas/Travel/"' % empty, 'rsync --delete')
+        self.bash_denied('rsync -a --delete-after "%s/" "$VAULT_PATH/04 Areas/Travel/"' % empty)
+        self.bash_denied('rsync -t --delete "%s/" "$VAULT_PATH/04 Areas/Travel/"' % empty)
+        self.bash_denied('rsync -a --remove-source-files "$VAULT_PATH/04 Areas/Travel/" /tmp/out/',
+                         'remove-source-files')
+        self.bash_denied('rsync -a --remove-source-files "$VAULT_PATH/04 Areas/Travel/" host:/srv/',
+                         'remove-source-files')
+        self.bash_denied('rm -rf "$VAULT_PATH/04 Areas/Travel/"*', 'rm')
+        self.bash_denied('rm -f "$VAULT_PATH/04 Areas/"*/Trip.md', 'rm')
+        self.bash_denied('shred -u "$VAULT_PATH/04 Areas/Travel/"T?ip*', 'shred')
+        self.bash_denied('find "$VAULT_PATH/04 Areas" -type f -delete', 'find -delete')
+        self.bash_denied('find . -name "*.md" -mtime +30 -delete', 'find -delete', cwd=travel)
+        self.bash_denied("find \"$VAULT_PATH/04 Areas\" -name 'T*' -exec rm {} +", 'find -exec rm')
+        self.bash_denied("find -L \"$VAULT_PATH\" -name '*.tmp' -o -name '*.md' -delete")
+
+    def test_folder_operations_that_spare_notes_pass(self):
+        site = self.vault / 'Projects/site'
+        site.mkdir(parents=True)
+        (site / 'app.js').write_text('x')
+        (self.vault / 'Notes/a.md').write_text('x')
+        self.bash_passed('rsync -a --delete build/ "$VAULT_PATH/Projects/site/"')
+        self.bash_passed('rsync -an --delete /tmp/empty/ "$VAULT_PATH/Notes/"')
+        self.bash_passed('rsync --dry-run -a --delete /tmp/empty/ "$VAULT_PATH/Notes/"')
+        self.bash_passed('rsync -a --delete "$VAULT_PATH/Notes/" /tmp/backup/')
+        self.bash_passed('rm -rf "$VAULT_PATH/Projects/site/"*')
+        self.bash_passed('rm -f "$VAULT_PATH/Notes/"*.tmp')
+        self.bash_passed("find \"$VAULT_PATH\" -name '*.tmp' -delete")
+        self.bash_passed("find \"$VAULT_PATH\" -name .DS_Store -exec rm {} +")
+        self.bash_passed('find "$VAULT_PATH" -type d -empty -delete')
+        self.bash_passed('find "$VAULT_PATH/Projects/site" -delete')
+        self.bash_passed('find "$VAULT_PATH/Notes" -name "*.md" -print')
+
     def test_python_writes(self):
         self.bash_denied("python3 - <<'EOF'\np = 'Notes/page.md'\ns = open(p).read()\n"
                          "open(p, 'w').write(s.replace('a', 'b'))\nEOF", 'python code', cwd=self.vault)
