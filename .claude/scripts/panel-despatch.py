@@ -18,12 +18,22 @@ prepare  Freezes the brief every seat receives, creates the run directory and ba
                    current directory when every target is inside it, else the targets' common directory.
          With Grok in --seats the brief is the raw brief plus the inlined-source appendix (xai_client.py
          --prepare-panel); a preparation failure creates nothing and exits 2. Without Grok it is the raw brief.
+         With Gemini in --seats it also picks the Gemini seat's route (below) and records it.
 run      Starts the Gemini, Codex and Grok seats named at prepare concurrently, waits for all of them, then prints
          status. A seat still running at --timeout (default 1440 s) is stopped and recorded with exit 124.
          If the caller's shell tool moves run to the background, wait for it. Seats run in their own sessions:
          if run itself is killed outright they carry on and are never given an exit status.
 status   Per seat: returned, failed, running, missing or pending, with the file to read. Per target: unchanged, CHANGED or
-         MISSING against the baseline.
+         MISSING against the baseline. Also the route and model that served the Gemini seat.
+
+Gemini seat routes:
+  agy  The Antigravity CLI on its subscription quota: used when agy is on PATH, `agy usage` parses, and the Gemini
+       weekly and five-hour quota remaining are at or above PANEL_AGY_MIN_WEEKLY (default 25) and PANEL_AGY_MIN_5H
+       (default 10) per cent. Model PANEL_AGY_MODEL (default gemini-4-neon-high). Read-only by deny rules passed
+       with --settings (agy-ro-settings.json): file writes and edits, shell commands, MCP tools and browser actions.
+       If the seat ends with no review and at least 60 s remain, run falls back once to the api route and records it.
+  api  The Gemini CLI as configured (model.name in ~/.gemini/settings.json), read-only by gemini-ro-policy.toml.
+  PANEL_GEMINI_ROUTE=api|agy forces a route; forcing agy skips the quota floors but still needs agy on PATH.
 
 The Claude seat is despatched by the calling harness, not here: prepare prints its one-line prompt, and its report
 goes in claude.out.
@@ -33,8 +43,11 @@ Run directory files:
   packet.json         Grok packet receipt: path, sha256 and source manifest (only when Grok is seated)
   despatch.json       seats, roots and baselined targets for run and status
   baseline/           flat-named copies of the targets plus SHA256SUMS
-  gemini-ro-policy.toml, gemini.model
-  <seat>.out .err .exit .time   written by run; gemini.sessions holds the tail of the session list
+  gemini-ro-policy.toml, agy-ro-settings.json   the read-only rules for each Gemini route
+  gemini.route        the Gemini route decision (JSON); gemini.model is its model as one token, e.g. name(agy)
+  <seat>.out .err .exit .time   written by run; gemini.sessions holds the tail of the gemini session list, or the
+                      agy conversation id; on the agy route gemini.json is agy's raw output and agy/ holds the
+                      brief copy it reads; after a fallback the agy attempt's files are gemini.agy.*
 
 Exit status: 0 ok; 2 usage or preparation error; 3 a seat did not return, the Codex profile check failed or a
 target changed (run ignores the Claude seat, which is usually still working; status counts it).
@@ -43,6 +56,7 @@ Platform: Linux, macOS. Windows untested. Needs python3 3.11+.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -58,6 +72,10 @@ XAI = os.path.join(HERE, "xai_client.py")
 SEATS = ("claude", "gemini", "codex", "grok")
 CLI_SEATS = ("gemini", "codex", "grok")
 POLICY = '[[rule]]\ntoolName = ["write_file", "replace", "run_shell_command"]\ndecision = "deny"\npriority = 100\n'
+# agy maps edit_file to the write_file permission; run_command to command (or unsandboxed under --sandbox).
+AGY_RO_SETTINGS = {"permissions": {"deny": ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]}}
+AGY_MODEL, AGY_MIN_WEEKLY, AGY_MIN_5H = "gemini-4-neon-high", 25.0, 10.0
+FALLBACK_MIN_SECONDS = 60
 FRESH_PROMPT = "Follow the instructions in the piped input exactly."
 
 
@@ -99,9 +117,10 @@ def _version(binary):
 
 def cmd_probe(_args):
     found = {}
-    for binary in ("gemini", "codex"):
+    for binary in ("gemini", "agy", "codex"):
         found[binary] = _version(binary)
         print(f"{binary}: " + (f"available ({found[binary]})" if found[binary] else "unavailable"))
+    found["gemini"] = found["gemini"] or found.pop("agy")  # either CLI can serve the Gemini seat
     grok = subprocess.run([sys.executable, XAI, "--probe"], capture_output=True, text=True)
     found["grok"] = grok.returncode == 0
     print((grok.stdout or grok.stderr).strip() or f"grok seat: probe exit {grok.returncode}")
@@ -116,6 +135,111 @@ def cmd_probe(_args):
         print(f"Panel: {names}")
     print(f"seats: {','.join(present)}")
     return 0
+
+
+# --- Gemini route ---------------------------------------------------------------------------------------------------
+
+def _api_model():
+    try:
+        with open(os.path.expanduser("~/.gemini/settings.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("model", {}).get("name") or "gemini-default"
+    except (OSError, ValueError, AttributeError):
+        return "gemini-default"
+
+
+def _env_percent(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw.rstrip("%"))
+    except ValueError:
+        die(f"{name} must be a percentage, got {raw!r}")
+
+
+def _agy_quota():
+    """Gemini {'weekly': %, '5h': %} remaining from `agy usage`, or None when it cannot be read."""
+    try:
+        out = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    quota, text = {}, out.stdout
+    try:
+        data = json.loads(out.stdout)
+        text = data.get("response") or ""
+        for group in data["command"]["data"]["groups"]:
+            if str(group.get("name", "")).lower().startswith("gemini"):
+                for bucket in group.get("buckets", []):
+                    if bucket.get("window") in ("weekly", "5h"):
+                        quota[bucket["window"]] = float(bucket["remaining_fraction"]) * 100
+    except (ValueError, KeyError, TypeError, AttributeError):
+        quota = {}
+    if len(quota) < 2:  # the tab-separated text form: group, bucket, NN%, reset time
+        for line in text.splitlines():
+            cols = line.split("\t")
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)%", cols[2].strip()) if len(cols) > 2 else None
+            if m and cols[0].lower().startswith("gemini"):
+                window = "weekly" if "weekly" in cols[1].lower() else "5h" if "five hour" in cols[1].lower() else None
+                if window:
+                    quota[window] = float(m.group(1))
+    return quota if len(quota) == 2 else None
+
+
+def choose_gemini_route():
+    forced = os.environ.get("PANEL_GEMINI_ROUTE", "").strip().lower()
+    if forced not in ("", "api", "agy"):
+        die(f"PANEL_GEMINI_ROUTE takes api or agy, got {forced!r}")
+    floors = {"weekly": _env_percent("PANEL_AGY_MIN_WEEKLY", AGY_MIN_WEEKLY),
+              "5h": _env_percent("PANEL_AGY_MIN_5H", AGY_MIN_5H)}
+    api = {"route": "api", "model": _api_model()}
+    if forced == "api":
+        return dict(api, skipped="PANEL_GEMINI_ROUTE=api")
+    if not shutil.which("agy"):
+        if forced == "agy":
+            die("PANEL_GEMINI_ROUTE=agy but agy is not on PATH")
+        return dict(api, skipped="agy not on PATH")
+    quota = _agy_quota()
+    agy = {"route": "agy", "model": os.environ.get("PANEL_AGY_MODEL", "").strip() or AGY_MODEL, "quota": quota}
+    if forced == "agy":
+        return dict(agy, forced=True)
+    if quota is None:
+        return dict(api, skipped="agy usage unreadable")
+    low = [f"{w} {_pct(quota[w])} < {floors[w]:g}%" for w in ("weekly", "5h") if quota[w] < floors[w]]
+    return dict(api, skipped="; ".join(low)) if low else agy
+
+
+def _pct(value):  # rounded down, so a value under its floor never prints as equal to it
+    return f"{math.floor(round(value * 10, 6)) / 10:g}%"
+
+
+def describe_route(route):
+    if route.get("route") == "agy":
+        text = f"agy subscription, {route['model']}"
+        q = route.get("quota")
+        notes = (["forced"] if route.get("forced") else []) + \
+                ([f"quota at prepare: weekly {_pct(q['weekly'])}, 5h {_pct(q['5h'])}"] if q else [])
+        return text + (f" ({'; '.join(notes)})" if notes else "")
+    text = f"gemini CLI, {route.get('model', 'gemini-default')}"
+    if route.get("fallback"):
+        return text + f" (fell back after agy failed: {route['fallback']})"
+    return text + (f" (agy skipped: {route['skipped']})" if route.get("skipped") else "")
+
+
+def write_route(run_dir, route):
+    with open(os.path.join(run_dir, "gemini.route"), "w", encoding="utf-8") as fh:
+        json.dump(route, fh, indent=1)
+    with open(os.path.join(run_dir, "gemini.model"), "w", encoding="utf-8") as fh:
+        fh.write(f"{route['model']}({route['route']})\n")
+
+
+def read_route(run_dir):
+    try:
+        with open(os.path.join(run_dir, "gemini.route"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"route": "api", "model": _read(os.path.join(run_dir, "gemini.model")) or _api_model()}
 
 
 # --- prepare ------------------------------------------------------------------------------------------------------
@@ -169,6 +293,7 @@ def cmd_prepare(args):
         die("the Grok seat reads only inlined files: pass --target/--source, or leave grok out of --seats "
             "and announce the reduced panel")
 
+    route = choose_gemini_route() if "gemini" in seats else None  # may exit 2 before anything is created
     run_dir = tempfile.mkdtemp(prefix="panel-run.")
     brief = os.path.join(run_dir, "brief.md")
     try:
@@ -189,15 +314,10 @@ def cmd_prepare(args):
 
         with open(os.path.join(run_dir, "gemini-ro-policy.toml"), "w", encoding="utf-8") as fh:
             fh.write(POLICY)
+        with open(os.path.join(run_dir, "agy-ro-settings.json"), "w", encoding="utf-8") as fh:
+            json.dump(AGY_RO_SETTINGS, fh)
         if "gemini" in seats:
-            model = "gemini-default"
-            try:
-                with open(os.path.expanduser("~/.gemini/settings.json"), encoding="utf-8") as fh:
-                    model = json.load(fh).get("model", {}).get("name", model)
-            except (OSError, ValueError, AttributeError):
-                pass
-            with open(os.path.join(run_dir, "gemini.model"), "w", encoding="utf-8") as fh:
-                fh.write(model + "\n")
+            write_route(run_dir, route)
 
         baseline = os.path.join(run_dir, "baseline")
         records, taken = [], {"SHA256SUMS"}  # the manifest's own name
@@ -223,6 +343,8 @@ def cmd_prepare(args):
     print(f"seats: {' '.join(seats)}")
     print(f"start directory: {roots[0]}" + (f" (+ {', '.join(roots[1:])})" if roots[1:] else ""))
     print(f"baseline: {len(records)} file(s)" + (f" in {baseline}" if records else " (no --target given)"))
+    if route:
+        print(f"gemini: {describe_route(route)}")
     cli = [s for s in seats if s in CLI_SEATS]
     if cli:
         print(f"next: {os.path.basename(__file__)} run {run_dir}   ({' '.join(cli)})")
@@ -274,7 +396,7 @@ def cmd_run(args):
     seats = [s for s in state["seats"] if s in CLI_SEATS]
     if not seats:
         die("no Gemini, Codex or Grok seat was named at prepare: nothing to run")
-    root, extra = state["roots"][0], state["roots"][1:]
+    root = state["roots"][0]
     stem = lambda seat, ext: os.path.join(run_dir, f"{seat}.{ext}")
     started = [s for s in seats if any(os.path.exists(stem(s, e)) for e in ("out", "err", "exit"))]
     if started:
@@ -282,52 +404,71 @@ def cmd_run(args):
 
     profile = _codex_profile() if "codex" in seats else None
     misconfigured = False
-    commands = {}
+    route = read_route(run_dir) if "gemini" in seats else None
+    commands = {}  # seat: (command, file piped to stdin or None, extension stdout is written to)
     if "gemini" in seats:
-        cmd = ["gemini", "-p", FRESH_PROMPT, "--policy", os.path.join(run_dir, "gemini-ro-policy.toml"),
-               "-o", "text"]
-        for d in extra:
-            cmd += ["--include-directories", d]
-        commands["gemini"] = (cmd, True)
+        commands["gemini"] = (_agy_command(run_dir, state, args.timeout) if route["route"] == "agy"
+                              else _gemini_command(run_dir, state))
     if "codex" in seats:
         cmd = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
         if profile is not None:
             cmd += ["--profile", "panel"]
-        commands["codex"] = (cmd + ["-"], True)
+        commands["codex"] = (cmd + ["-"], state["brief"], "out")
     if "grok" in seats:
-        commands["grok"] = ([sys.executable, XAI, "--panel-review", state["brief"], "--prepared"], False)
+        commands["grok"] = ([sys.executable, XAI, "--panel-review", state["brief"], "--prepared"], None, "out")
 
     env = dict(os.environ, GEMINI_CLI_TRUST_WORKSPACE="true")
     procs, t0 = {}, {}
-    for seat, (cmd, piped) in commands.items():
+
+    def start(seat, command):
+        cmd, stdin_path, ext = command
         t0[seat] = time.monotonic()
-        with open(stem(seat, "out"), "wb") as out, open(stem(seat, "err"), "wb") as err, \
-                open(state["brief"] if piped else os.devnull, "rb") as stdin:
+        with open(stem(seat, ext), "wb") as out, open(stem(seat, "err"), "wb") as err, \
+                open(stdin_path or os.devnull, "rb") as stdin:
             try:
                 procs[seat] = subprocess.Popen(cmd, stdin=stdin, stdout=out, stderr=err, cwd=root, env=env,
                                                start_new_session=(os.name == "posix"))
             except OSError as e:
                 err.write(f"could not start {cmd[0]}: {e}\n".encode())
                 _finish(stem, seat, 127, 0)
+
+    for seat, command in commands.items():
+        start(seat, command)
     print(f"despatched: {' '.join(procs)} (start directory {root})", flush=True)
 
     interrupted = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: interrupted.append(1))
     deadline = time.monotonic() + args.timeout
+    if route and route["route"] == "agy" and "gemini" not in procs:  # agy could not start
+        _fall_back(run_dir, stem, route, "could not start agy")
+        start("gemini", _gemini_command(run_dir, state))
     while procs:
         for seat in list(procs):
             code = procs[seat].poll()
-            if code is None and (interrupted or time.monotonic() > deadline):
+            stopped = code is None and (interrupted or time.monotonic() > deadline)
+            if stopped:
                 _stop(procs[seat])
                 code = 124
-            if code is not None:
-                _finish(stem, seat, code, time.monotonic() - t0[seat])
-                del procs[seat]
+            if code is None:
+                continue
+            del procs[seat]
+            _finish(stem, seat, code, time.monotonic() - t0[seat])
+            if seat == "gemini" and route["route"] == "agy":
+                usable = _agy_result(stem)
+                if not usable and not stopped and deadline - time.monotonic() >= FALLBACK_MIN_SECONDS:
+                    tail = (_read(stem("gemini", "err")) or "").splitlines()[-1:]
+                    _fall_back(run_dir, stem, route, f"exit {code}, no review" + (f": {tail[0][:200]}" if tail else ""))
+                    print("gemini: agy returned no review; falling back to the gemini CLI", flush=True)
+                    start("gemini", _gemini_command(run_dir, state))
         if procs:
             time.sleep(0.5)
 
-    if "gemini" in seats and not interrupted and _read(stem("gemini", "exit")) == "0":
+    if route and route["route"] == "agy":
+        conv = _read(stem("gemini", "sessions"))
+        print(f"gemini conversation: {conv} (agy; resume with --conversation from {root})" if conv else
+              f"gemini conversation: not found in {stem('gemini', 'json')}")
+    if route and route["route"] == "api" and not interrupted and _read(stem("gemini", "exit")) == "0":
         try:
             listing = subprocess.run(["gemini", "--list-sessions"], capture_output=True, text=True, cwd=root,
                                      env=env, timeout=120).stdout.strip().splitlines()[-3:]
@@ -362,6 +503,60 @@ def cmd_run(args):
         print("interrupted: seats still running were stopped and recorded with exit 124")
     code = report(run_dir, state, count_claude=False)
     return 3 if misconfigured else code
+
+
+def _gemini_command(run_dir, state):
+    cmd = ["gemini", "-p", FRESH_PROMPT, "--policy", os.path.join(run_dir, "gemini-ro-policy.toml"), "-o", "text"]
+    for d in state["roots"][1:]:
+        cmd += ["--include-directories", d]
+    return cmd, state["brief"], "out"
+
+
+def _agy_command(run_dir, state, timeout):
+    """agy reads no stdin once given a prompt, so it reads a copy of the brief from a directory of its own:
+    adding the run directory to its workspace would expose the other seats' reports."""
+    inbox = os.path.join(run_dir, "agy")
+    os.makedirs(inbox, exist_ok=True)
+    brief = os.path.join(inbox, "brief.md")
+    shutil.copyfile(state["brief"], brief)
+    route = read_route(run_dir)
+    prompt = (f"Your brief is the file {brief}. Read it in full, paging to the end, and follow it exactly as your "
+              "instructions. Your final message is your review.")
+    cmd = ["agy", f"--print={prompt}", "--model", route["model"], "--sandbox", "--disable-slash-commands",
+           "--settings", os.path.join(run_dir, "agy-ro-settings.json"), "--print-timeout", f"{max(1, int(timeout))}s",
+           "--output-format", "json", "--add-dir", inbox]
+    for d in state["roots"][1:]:
+        cmd += ["--add-dir", d]
+    return cmd, None, "json"
+
+
+def _agy_result(stem):
+    """Writes agy's review to gemini.out and its conversation id to gemini.sessions; True when there is a review."""
+    raw = _read(stem("gemini", "json")) or ""
+    data = None
+    for chunk in [raw] + raw.splitlines()[::-1]:
+        try:
+            data = json.loads(chunk)
+            break
+        except ValueError:
+            continue
+    data = data if isinstance(data, dict) else {}
+    review = data.get("response") if isinstance(data.get("response"), str) else ""
+    with open(stem("gemini", "out"), "w", encoding="utf-8") as fh:
+        fh.write(review)
+    if data.get("conversation_id"):
+        with open(stem("gemini", "sessions"), "w", encoding="utf-8") as fh:
+            fh.write(f"{data['conversation_id']}\n")
+    return bool(review.strip())
+
+
+def _fall_back(run_dir, stem, route, why):
+    for ext in ("json", "out", "err", "exit", "time", "sessions"):
+        if os.path.exists(stem("gemini", ext)):
+            os.replace(stem("gemini", ext), stem("gemini.agy", ext))
+    route.clear()
+    route.update(route="api", model=_api_model(), fallback=why)
+    write_route(run_dir, route)
 
 
 def _finish(stem, seat, code, seconds):
@@ -408,6 +603,8 @@ def report(run_dir, state, count_claude):
             tail = (_read(os.path.join(run_dir, f"{seat}.err")) or "").splitlines()[-1:]
             print(f"  {seat:<7} failed    {why} ({secs} s)" + (f": {tail[0][:200]}" if tail else ""))
             bad = True
+    if "gemini" in state["seats"]:
+        print(f"gemini: {describe_route(read_route(run_dir))}")
     if not state["targets"]:
         print("targets: none baselined")
     for rec in state["targets"]:

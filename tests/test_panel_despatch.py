@@ -44,6 +44,41 @@ print("review from grok")
 """
 
 
+# A stand-in Antigravity CLI: quota from FAKE_WEEKLY/FAKE_5H, a JSON review, or a failure.
+FAKE_AGY = """#!/usr/bin/env python3
+import json, os, re, sys, time
+log = os.path.join(os.environ["FAKE_LOG"], "agy")
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("1.5.30"); sys.exit(0)
+if args[:1] == ["usage"]:
+    form = os.environ.get("FAKE_USAGE", "json")
+    weekly, five = float(os.environ.get("FAKE_WEEKLY", "0.75")), float(os.environ.get("FAKE_5H", "1"))
+    text = (f"Gemini Models\\tWeekly Limit Remaining\\t{weekly * 100:.0f}%\\t2026-12-20T00:45:07Z\\n"
+            f"Gemini Models\\tFive Hour Limit Remaining\\t{five * 100:.0f}%\\t2026-12-14T09:11:55Z\\n"
+            "Claude and GPT models\\tWeekly Limit Remaining\\t100%\\t\\n")
+    if form == "garbage":
+        print("Signed out"); sys.exit(0)
+    if form == "text":
+        print(text, end=""); sys.exit(0)
+    print(json.dumps({"status": "SUCCESS", "response": text, "command": {"data": {"groups": [
+        {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": weekly},
+                                              {"window": "5h", "remaining_fraction": five}]},
+        {"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 1}]}]}}}))
+    sys.exit(0)
+open(log + ".args", "w").write("\\n".join(args) + "\\n")
+open(log + ".cwd", "w").write(os.getcwd() + "\\n")
+open(log + ".stdin", "w").write(sys.stdin.read())
+prompt = next(a for a in args if a.startswith("--print="))
+open(log + ".brief", "w").write(open(re.search(r"the file (\\S+)\\. Read", prompt).group(1)).read())
+if os.environ.get("FAKE_AGY_SLEEP"):
+    time.sleep(30)
+if os.environ.get("FAKE_AGY_FAIL"):
+    print("Error: weekly quota exhausted", file=sys.stderr); sys.exit(1)
+print(json.dumps({"conversation_id": "conv-0123", "status": "SUCCESS", "response": "review from agy\\n"}))
+"""
+
+
 class PanelDespatch(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -69,22 +104,34 @@ class PanelDespatch(unittest.TestCase):
         self.brief.write_text("Review the plan. Disagree where warranted.\n")
         self.env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", HOME=str(self.home),
                         TMPDIR=str(self.scratch), FAKE_LOG=str(self.log))
-        for key in ("CODEX_HOME", "FAKE_SLEEP", "FAKE_EDIT", "FAKE_FAIL"):
+        for key in ("CODEX_HOME", "FAKE_SLEEP", "FAKE_EDIT", "FAKE_FAIL", "PANEL_GEMINI_ROUTE", "PANEL_AGY_MODEL",
+                    "PANEL_AGY_MIN_WEEKLY", "PANEL_AGY_MIN_5H"):
             self.env.pop(key, None)
+        (self.home / ".gemini").mkdir()
+        (self.home / ".gemini/settings.json").write_text('{"model": {"name": "gemini-test-pro"}}')
 
     def _seat(self, name):
         path = self.bin / name
         path.write_text(FAKE_SEAT)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
+    def fake_agy(self):
+        path = self.bin / "agy"
+        path.write_text(FAKE_AGY)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def route_of(self, run):
+        return json.loads((run / "gemini.route").read_text())
+
     def run_script(self, *args, **env):
         return subprocess.run([sys.executable, str(self.scripts / "panel-despatch.py"), *map(str, args)],
                               capture_output=True, text=True, env=dict(self.env, **env))
 
-    def prepare(self, *extra, seats="claude,gemini,codex"):
+    def prepare(self, *extra, seats="claude,gemini,codex", **env):
         out = self.run_script("prepare", "--brief", self.brief, "--target", self.target, "--root", self.work,
-                              "--seats", seats, *extra)
+                              "--seats", seats, *extra, **env)
         self.assertEqual(0, out.returncode, out.stderr)
+        self.prepared = out.stdout
         return Path(out.stdout.split("run directory: ", 1)[1].splitlines()[0])
 
     def fake_grok(self):
@@ -237,6 +284,124 @@ class PanelDespatch(unittest.TestCase):
         self.assertIn("gemini: available (gemini 9.9.9)", out.stdout)
         self.assertIn("Codex, Grok unavailable. Panel: Claude + Gemini", out.stdout)
         self.assertIn("seats: claude,gemini", out.stdout)
+
+    # --- Gemini seat route ------------------------------------------------------------------------------------------
+
+    def test_agy_route_above_the_floors_runs_read_only_on_the_subscription(self):
+        self.fake_agy()
+        run = self.prepare("--root", self.home, seats="gemini")
+        self.assertEqual("agy", self.route_of(run)["route"])
+        self.assertEqual("gemini-4-neon-high(agy)\n", (run / "gemini.model").read_text())
+        self.assertIn("gemini: agy subscription, gemini-4-neon-high (quota at prepare: weekly 75%, 5h 100%)",
+                      self.prepared)
+        out = self.run_script("run", run, "--timeout", "600")
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("review from agy\n", (run / "gemini.out").read_text())
+        self.assertEqual("conv-0123\n", (run / "gemini.sessions").read_text())
+        self.assertIn("gemini conversation: conv-0123", out.stdout)
+        self.assertFalse((self.log / "gemini.args").exists())  # the gemini CLI was not used
+        args = (self.log / "agy.args").read_text().splitlines()
+        for flag in ("--sandbox", "--disable-slash-commands"):
+            self.assertIn(flag, args)
+        self.assertNotIn("--dangerously-skip-permissions", args)
+        self.assertEqual("gemini-4-neon-high", args[args.index("--model") + 1])
+        self.assertEqual("600s", args[args.index("--print-timeout") + 1])
+        settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+        for rule in ("write_file(*)", "command(*)", "mcp(*)"):
+            self.assertIn(rule, settings["permissions"]["deny"])
+        added = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+        self.assertEqual([str(run / "agy"), str(self.home)], added)  # never the run directory itself
+        self.assertEqual((run / "brief.md").read_text(), (self.log / "agy.brief").read_text())
+        self.assertEqual(str(self.work), (self.log / "agy.cwd").read_text().strip())
+        self.assertEqual("", (self.log / "agy.stdin").read_text())
+        self.assertIn("gemini: agy subscription, gemini-4-neon-high", out.stdout)
+        self.assertIn(f"unchanged  {self.target}", out.stdout)
+        status = self.run_script("status", run)
+        self.assertEqual(0, status.returncode, status.stdout)
+        self.assertRegex(status.stdout, r"gemini\s+returned")
+        self.assertIn("gemini: agy subscription, gemini-4-neon-high", status.stdout)
+
+    def test_api_route_below_either_floor(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini", FAKE_WEEKLY="0.18")
+        self.assertEqual("api", self.route_of(run)["route"])
+        self.assertEqual("gemini-test-pro(api)\n", (run / "gemini.model").read_text())
+        self.assertIn("gemini: gemini CLI, gemini-test-pro (agy skipped: weekly 18% < 25%)", self.prepared)
+        run = self.prepare(seats="gemini", FAKE_5H="0.05")
+        self.assertIn("(agy skipped: 5h 5% < 10%)", self.prepared)
+        out = self.run_script("run", run)
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("review from gemini\n", (run / "gemini.out").read_text())
+        self.assertFalse((self.log / "agy.args").exists())
+        self.assertIn("gemini: gemini CLI, gemini-test-pro (agy skipped: 5h 5% < 10%)", out.stdout)
+
+    def test_floors_and_model_follow_the_environment(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini", FAKE_WEEKLY="0.18", PANEL_AGY_MIN_WEEKLY="15",
+                           PANEL_AGY_MODEL="gemini-4-carbon-high")
+        self.assertEqual({"route": "agy", "model": "gemini-4-carbon-high"},
+                         {k: self.route_of(run)[k] for k in ("route", "model")})
+        bad = self.run_script("prepare", "--brief", self.brief, "--seats", "gemini", PANEL_AGY_MIN_5H="lots")
+        self.assertEqual(2, bad.returncode)
+        self.assertIn("PANEL_AGY_MIN_5H", bad.stderr)
+
+    def test_api_route_when_agy_is_missing_or_its_usage_unreadable(self):
+        run = self.prepare(seats="gemini")
+        self.assertIn("(agy skipped: agy not on PATH)", self.prepared)
+        self.assertEqual("api", self.route_of(run)["route"])
+        self.fake_agy()
+        run = self.prepare(seats="gemini", FAKE_USAGE="garbage")
+        self.assertIn("(agy skipped: agy usage unreadable)", self.prepared)
+        run = self.prepare(seats="gemini", FAKE_USAGE="text", FAKE_WEEKLY="0.5")  # the tab-separated form
+        self.assertEqual({"weekly": 50.0, "5h": 100.0}, self.route_of(run)["quota"])
+
+    def test_forced_routes(self):
+        self.fake_agy()
+        self.prepare(seats="gemini", PANEL_GEMINI_ROUTE="api")
+        self.assertIn("gemini: gemini CLI, gemini-test-pro (agy skipped: PANEL_GEMINI_ROUTE=api)", self.prepared)
+        run = self.prepare(seats="gemini", PANEL_GEMINI_ROUTE="agy", FAKE_WEEKLY="0.01")
+        self.assertEqual("agy", self.route_of(run)["route"])
+        self.assertIn("gemini: agy subscription, gemini-4-neon-high (forced; quota at prepare: weekly 1%", self.prepared)
+        (self.bin / "agy").unlink()
+        before = sorted(self.scratch.iterdir())
+        for value in ("agy", "subscription"):
+            out = self.run_script("prepare", "--brief", self.brief, "--seats", "gemini", PANEL_GEMINI_ROUTE=value)
+            self.assertEqual(2, out.returncode)
+            self.assertIn("PANEL_GEMINI_ROUTE", out.stderr)
+        self.assertEqual(before, sorted(self.scratch.iterdir()))
+
+    def test_agy_failure_falls_back_once_to_the_gemini_cli(self):
+        self.fake_agy()
+        run = self.prepare(seats="claude,gemini")
+        out = self.run_script("run", run, FAKE_AGY_FAIL="1")
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual("review from gemini\n", (run / "gemini.out").read_text())
+        self.assertEqual("1\n", (run / "gemini.agy.exit").read_text())
+        self.assertIn("quota exhausted", (run / "gemini.agy.err").read_text())
+        self.assertEqual("gemini-test-pro(api)\n", (run / "gemini.model").read_text())
+        why = "gemini: gemini CLI, gemini-test-pro (fell back after agy failed: exit 1, no review: " \
+              "Error: weekly quota exhausted)"
+        self.assertIn(why, out.stdout)
+        self.assertIn(why, self.run_script("status", run).stdout)
+        self.assertIn("8. this review", out.stdout)  # the gemini CLI's session rows
+
+    def test_agy_timeout_is_recorded_without_a_fallback(self):
+        self.fake_agy()
+        run = self.prepare(seats="gemini")
+        out = self.run_script("run", run, "--timeout", "1", FAKE_AGY_SLEEP="1")
+        self.assertEqual(3, out.returncode)
+        self.assertEqual("124\n", (run / "gemini.exit").read_text())
+        self.assertRegex(out.stdout, r"gemini\s+failed\s+timed out")
+        self.assertFalse((self.log / "gemini.args").exists())
+        self.assertFalse((run / "gemini.agy.exit").exists())
+
+    def test_probe_counts_agy_as_a_gemini_seat(self):
+        self.fake_grok()
+        self.fake_agy()
+        (self.bin / "gemini").unlink()
+        out = self.run_script("probe")
+        self.assertIn("agy: available (1.5.30)", out.stdout)
+        self.assertIn("seats: claude,gemini,codex", out.stdout)
 
 
 if __name__ == "__main__":
