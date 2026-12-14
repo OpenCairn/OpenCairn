@@ -17,6 +17,8 @@ Denies:
     -l). A lone command sent over ssh passes: the remote shell execs it, and the
     Bash tool's shell is on another host.
 Warns (never blocks):
+  - a CAS hash held in a variable assigned from a hash tool earlier in the same
+    command: right for a scripted read-modify-write, wrong without the read;
   - other pgrep -f uses, for the same self-match reason;
   - rg patterns containing \\|, which ripgrep reads as a literal pipe.
 
@@ -56,7 +58,7 @@ GIT_GLOBAL_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--ex
 WHOLE_TREE = {'.', './', ':/', ':', ':(top)', ':/:'}
 COMMIT_SHORT_VALUE = set('mFCct')
 
-MSG_HASH = ('Pass a literal hash to %s. A hash computed inside the same command describes the '
+MSG_HASH = ('Pass a literal hash to %s. A hash computed inside the argument itself describes the '
             'file as it is at write time, not the version you read, so the stale-read check can '
             'never fire. Hash the file when you read it (sha256sum, or the "Section sha256" '
             'line --show-section prints), then pass that literal value; on exit 2 re-read and rebuild.')
@@ -70,6 +72,10 @@ MSG_PGREP = ('%s -f %s matches its own shell: the command line of the shell runn
              'name (\'^rsync ...\'), or wait on a PID: while kill -0 "$pid" 2>/dev/null; do sleep 5; done.')
 WARN_PGREP = ('Note: %s -f also matches the Bash tool\'s own shell, whose command line contains '
               'the pattern; bracket one character (\'[r]sync\') or use a PID.')
+WARN_HASH_VAR = ('Note: the hash passed to %s was computed earlier in this same command. That '
+                 'is sound only when it hashes the version this command read and transformed (a '
+                 'scripted read-modify-write); a hash taken without reading describes the file at '
+                 'write time, and the stale-read check cannot fire.')
 WARN_RG = ('Note: in ripgrep, \\| matches a literal pipe character; use | (unescaped) for '
            'alternation.')
 
@@ -188,6 +194,12 @@ def scan(command, whole, nested=False, depth=0, remote=False):
         return denies, warns
     items = sh.commands(command, nested=nested)
     lasting = nested and (compound(items) or bool(LOOP.search(command)))
+    hashed = set()  # variables this command assigned from a hash tool
+
+    def hashes(word):
+        inner = ' '.join(word.subs)
+        return bool(word.subs) and (bool(HASH_TOOL.search(inner)) or '--show-section' in inner)
+
     for cmd in items:
         if isinstance(cmd, str):
             continue
@@ -196,10 +208,16 @@ def scan(command, whole, nested=False, depth=0, remote=False):
             span = CAS_ARG.get(w.text)
             if span and k + span < len(words):
                 arg = words[k + span]
-                inner = ' '.join(arg.subs)
-                if arg.subs and (HASH_TOOL.search(inner) or '--show-section' in inner):
+                if hashes(arg):
                     denies.append(MSG_HASH % w.text)
-        _, argv_words = sh.peel(words)
+                elif any(re.search(r'\$\{?%s\b' % re.escape(v), arg.text) for v in hashed):
+                    warns.append(WARN_HASH_VAR % w.text)
+        assigns, argv_words = sh.peel(words)
+        if argv_words and argv_words[0].text in ('export', 'local', 'declare', 'readonly', 'typeset'):
+            assigns = [a for a in argv_words[1:] if sh.ASSIGNMENT.match(a.text)]
+        for a in assigns:
+            name = sh.ASSIGNMENT.match(a.text).group(1)
+            (hashed.add if hashes(a) else hashed.discard)(name)
         argv = [w.text for w in argv_words]
         if not argv:
             continue

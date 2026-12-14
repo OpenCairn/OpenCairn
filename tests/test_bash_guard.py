@@ -55,6 +55,15 @@ class BashGuard(unittest.TestCase):
         self.passed('locked-edit.sh "$f" --replace-whole "$(cat "$S/recorded.sha256")" < staged')
         self.passed('h=$(sha256sum "$f" | cut -d\' \' -f1); echo "$h" > "$S/recorded.sha256"')
 
+    def test_hash_held_in_a_variable_from_the_same_command_only_warns(self):
+        note = 'computed earlier in this same command'
+        self.warned('H=$(sha256sum "$f" | cut -d\' \' -f1); transform < "$f" > "$s"; '
+                    'locked-edit.sh "$f" --replace-whole "$H" < "$s"', note)
+        self.warned('export H="$(shasum -a 256 "$f" | cut -c1-64)" && '
+                    'locked-edit.sh "$f" --replace-whole ${H} < "$s"', note)
+        self.passed('H=$(cat "$S/recorded.sha256"); locked-edit.sh "$f" --replace-whole "$H" < "$s"')
+        self.passed('H=$(sha256sum "$f"); H=abc; locked-edit.sh "$f" --replace-whole "$H" < "$s"')
+
     def test_whole_tree_staging_is_denied(self):
         msg = 'git add -- <path>'
         for command in ('cd repo && git add -A . && git commit -q -F - <<\'EOF\'\nmsg\nEOF',

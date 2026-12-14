@@ -90,8 +90,10 @@ They exist because written rules alone did not stop these mistakes from recurrin
   renames). The locked writers themselves, reads, git, and text that merely mentions a vault
   path pass. Without a usable `VAULT_PATH` it checks only the Obsidian tools.
 - `bash-guard.py` (on `Bash`) refuses three shell mistakes: a `--replace-whole` (or
-  `--move`/`--delete-section`) hash computed inside the same command, which defeats the
-  stale-read check; whole-tree staging (`git add -A`/`--all`/`-u`/`.` without paths,
+  `--move`/`--delete-section`) hash computed inside the argument itself
+  (`--replace-whole "$(sha256sum …)"`), which defeats the stale-read check (a hash stored in
+  a variable earlier in the same command only draws a note, since a scripted
+  read-modify-write does that legitimately); whole-tree staging (`git add -A`/`--all`/`-u`/`.` without paths,
   `git commit -a`); and `pkill -f`/`pgrep -f` whose pattern matches the shell running it:
   any `pkill -f` whose pattern is neither bracketed (`'[r]sync'`) nor anchored to a process
   name (`'^rsync'`), and `pgrep -f` used as a yes/no test (a loop or `if` condition, `-q`,
