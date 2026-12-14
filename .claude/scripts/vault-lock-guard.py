@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """PreToolUse guard: the single owner of the vault write lock (_shared-rules.md section 5).
 
-Denies a tool call that would change a file inside $VAULT_PATH without going
-through OpenCairn's locked writers:
-  - Edit, Write, MultiEdit and NotebookEdit aimed at a vault path;
+Denies a tool call that would change a note inside $VAULT_PATH without going
+through OpenCairn's locked writers. A note is a NOTE_SUFFIXES file, or for a
+shell command a folder holding one: code, HTML, JSON, scripts, notebooks,
+build output and binaries kept in the vault are written by their own tools.
+  - Edit, Write, MultiEdit and NotebookEdit aimed at a vault note;
   - the Obsidian MCP tools that write, delete, or change frontmatter or tags
     (their read-only operations pass);
   - Bash commands that change a note directly: output redirection, tee,
     sed -i, perl -i, cp/mv/install/rsync into the vault, mv or rm of a vault
     file (glob patterns are expanded first), rsync --delete or
     --remove-source-files on a vault folder, find -delete or -exec rm under
-    the vault, truncate, and python code that writes a vault path. Only notes
-    count here (NOTE_SUFFIXES, or a folder holding one): code, build output
-    and binaries kept in the vault are written by their own tools.
+    the vault, truncate, and python code that writes a vault path.
 
 Passes: the locked writers themselves (WRITERS below), reads, git (its own
 .git writes included), text that merely mentions a vault path, and anything
@@ -460,7 +460,7 @@ def check(event):
         return None
     if tool in EDITORS:
         target = editor_target(event, vault)
-        if target:
+        if target and is_note(target):
             return 'Vault write lock: %s would write "%s" outside the lock. %s%s' % (
                 tool, target, FIX_TEXT, TAIL)
         return None

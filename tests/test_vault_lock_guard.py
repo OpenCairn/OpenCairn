@@ -64,8 +64,18 @@ class VaultLockGuard(unittest.TestCase):
         self.assertDenied('Edit', 'locked-edit.sh', file_path=str(self.vault / '01 Now/Plan.md'))
         self.assertDenied('Write', file_path='../My Vault/Notes/new.md')
         self.assertDenied('MultiEdit', file_path=str(self.base / 'alias/Notes/a.md'))
-        self.assertDenied('NotebookEdit', notebook_path=str(self.vault / 'Notes/n.ipynb'))
         self.assertDenied('Write', file_path='$VAULT_PATH/Notes/new.md')
+        self.assertDenied('Write', file_path=str(self.vault / 'Notes/board.canvas'))
+
+    def test_editor_tools_on_vault_files_other_than_notes_pass(self):
+        site = self.vault / 'Projects/site'
+        site.mkdir(parents=True)
+        (site / 'app.js').write_text('x')
+        self.assertPassed('Edit', file_path=str(site / 'app.js'))
+        self.assertPassed('Write', file_path=str(site / 'index.html'))
+        self.assertPassed('MultiEdit', file_path=str(site / 'data.json'))
+        self.assertPassed('NotebookEdit', notebook_path=str(self.vault / 'Notes/n.ipynb'))
+        self.assertDenied('Edit', file_path=str(site / 'README.md'))
 
     def test_editor_tools_outside_the_vault_pass(self):
         self.assertPassed('Write', file_path=str(self.base / 'My Vault-backup/new.md'))
