@@ -80,9 +80,11 @@ They exist because written rules alone did not stop these mistakes from recurrin
   `mcp__obsidian__obsidian_*` tools) — the single owner of the vault write lock
   (`_shared-rules.md` §5). It refuses a write inside `$VAULT_PATH` that bypasses the locked
   writers: the editor tools; the Obsidian tools that write, delete, or change frontmatter or
-  tags (their `get`/`list` operations pass); and shell writes — `>`/`>>`, `tee`, `sed -i`,
-  `perl -i`, `truncate`, `cp`/`install`/`rsync`/`mv` into the vault, `mv` or `rm` of a vault
-  file, and python code that writes a vault path. The refusal names the writer to use
+  tags (their `get`/`list` operations pass); and shell writes that change a note (`.md`,
+  `.canvas`, `.base`, or a folder holding one) — `>`/`>>`, `tee`, `sed -i`, `perl -i`,
+  `truncate`, `cp`/`install`/`rsync`/`mv` into the vault, `mv` or `rm` of a vault note, and
+  python code that writes a vault path. Shell writes to other files kept in the vault (site
+  code, build output, binaries) pass. The refusal names the writer to use
   (`locked-edit.sh`, `locked-ingress.sh` for new files including binaries, `--move` for
   renames). The locked writers themselves, reads, git, and text that merely mentions a vault
   path pass. Without a usable `VAULT_PATH` it checks only the Obsidian tools.
