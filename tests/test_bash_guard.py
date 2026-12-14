@@ -69,6 +69,16 @@ class BashGuard(unittest.TestCase):
         self.denied("sh -ec 'git add .'", msg)
         self.passed("bash -l script.sh 'git add -A'")
 
+    def test_staging_parser_gaps(self):
+        msg = 'git add -- <path>'
+        self.denied('git add . README.md', msg)
+        self.denied('git add README.md :/', msg)
+        self.passed('git commit -m "--all" -- a.py')
+        self.passed('git commit --only -m -a -- a.py')
+        # An apostrophe in a here-document inside $(...) once made the whole command unreadable.
+        self.denied("git add -A && git commit -m \"$(cat <<'EOF'\nDon't sweep (others') work\nEOF\n)\"", msg)
+        self.passed("git add -- a.py && git commit -m \"$(cat <<'EOF'\nDon't sweep\nEOF\n)\" -- a.py")
+
     def test_explicit_staging_passes(self):
         for command in ('git add -- a.py b.py', 'git add -A src/x', 'git add -A -- src/x',
                         'git add -u -- docs/a.md', 'git commit --only -m x -- a.py',

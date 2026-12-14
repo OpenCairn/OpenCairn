@@ -71,12 +71,32 @@ class Command:
 
 
 def _closing_paren(s, i):
-    """s[i] is '('. Return the index of its matching ')', skipping quoted text."""
+    """s[i] is '('. Return the index of its matching ')', skipping quoted text and
+    here-document bodies (git commit -m "$(cat <<'EOF' ... don't ... EOF)")."""
     depth, n = 0, len(s)
+    pending = []
     while i < n:
         c = s[i]
         if c == '\\':
             i += 2
+            continue
+        if s.startswith('<<', i) and not s.startswith('<<<', i):
+            m = HEREDOC_DELIM.match(s, i + (3 if s.startswith('<<-', i) else 2))
+            if m:
+                pending.append((next(g for g in m.groups() if g is not None),
+                                s.startswith('<<-', i)))
+                i = m.end()
+                continue
+        if c == '\n' and pending:
+            i += 1
+            for delim, strip in pending:
+                while i < n:
+                    j = s.find('\n', i)
+                    line = s[i:] if j < 0 else s[i:j]
+                    i = n if j < 0 else j + 1
+                    if (line.lstrip('\t') if strip else line) == delim:
+                        break
+            pending = []
             continue
         if c == "'":
             j = s.find("'", i + 1)

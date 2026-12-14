@@ -89,11 +89,15 @@ def git_findings(argv):
             return None
         broad = [o for o in opts if o in ('-A', '--all', '-u', '--update', '--no-ignore-removal')
                  or re.fullmatch(r'-[a-zA-Z]*[Au][a-zA-Z]*', o)]
-        if (broad and not paths) or (paths and all(p in WHOLE_TREE for p in paths)):
+        # A whole-tree pathspec stages everything, whatever other paths sit beside it.
+        if (broad and not paths) or any(p in WHOLE_TREE for p in paths):
             return MSG_STAGE % ('git add ' + ' '.join(broad + paths))
     elif sub == 'commit':
-        opts, _ = sh.options_and_operands(rest, {'-m', '-F', '-C', '-c', '-t', '--message',
-                                                  '--file', '--reuse-message', '--template'})
+        valued = {'-m', '-F', '-C', '-c', '-t', '--message', '--file', '--reuse-message',
+                  '--template'}
+        opts, _ = sh.options_and_operands(rest, valued)
+        # Drop option values (the message in -m "--all" is text, not a flag).
+        opts = [o for k, o in enumerate(opts) if not (k and opts[k - 1] in valued)]
         for o in opts:
             if o == '--all':
                 return MSG_STAGE % 'git commit --all'
