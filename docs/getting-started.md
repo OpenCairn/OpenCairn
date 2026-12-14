@@ -80,7 +80,7 @@ alias cc='cd "$VAULT_PATH" && claude'
 
 Add it beside the `VAULT_PATH` export if you want `cc` to open Claude Code in your vault.
 
-**Optional hooks:** `/setup-hooks` enables the skill-edit survey and park acceleration hooks. It requires `jq`; these hooks are separate from the core setup. See the [hook instructions](../.claude/commands/setup-hooks.md) to select or remove them.
+**Optional hooks:** `/setup-hooks` enables the skill-edit survey, park acceleration and guard hooks. It requires `jq`; these hooks are separate from the core setup. See the [hook instructions](../.claude/commands/setup-hooks.md) to select or remove them.
 
 ### Codex CLI
 

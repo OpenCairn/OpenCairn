@@ -29,7 +29,8 @@ class HookInstallation(unittest.TestCase):
             scripts = cfg / 'scripts'
             shutil.copytree(ROOT / '.claude/scripts', scripts)
             env = fixture_env(d, cfg)
-            wires = [scripts / 'wire-park-hooks.sh', scripts / 'wire-skill-edit-hook.sh']
+            wires = [scripts / 'wire-park-hooks.sh', scripts / 'wire-skill-edit-hook.sh',
+                     scripts / 'wire-guard-hooks.sh']
             for wire in wires:
                 subprocess.run([str(wire)], env=env, capture_output=True, check=True)
             settings = cfg / 'settings.json'
@@ -47,7 +48,7 @@ class HookInstallation(unittest.TestCase):
             cfg = Path(d) / 'different config root';cfg.mkdir()
             env = fixture_env(d, cfg)
             scripts = ROOT / '.claude/scripts'
-            for wire in ['wire-skill-edit-hook.sh', 'wire-park-hooks.sh']:
+            for wire in ['wire-skill-edit-hook.sh', 'wire-park-hooks.sh', 'wire-guard-hooks.sh']:
                 r = subprocess.run([str(scripts/wire)], env=env, capture_output=True, text=True)
                 self.assertEqual(0, r.returncode, r.stderr)
             data=json.loads((cfg/'settings.json').read_text())
@@ -55,7 +56,7 @@ class HookInstallation(unittest.TestCase):
             self.assertTrue(commands)
             self.assertTrue(all(str(scripts) in command for command in commands), commands)
             self.assertFalse(any(str(cfg/'scripts') in command for command in commands))
-            for wire in ['wire-skill-edit-hook.sh', 'wire-park-hooks.sh']:
+            for wire in ['wire-skill-edit-hook.sh', 'wire-park-hooks.sh', 'wire-guard-hooks.sh']:
                 r=subprocess.run([str(scripts/wire),'--remove'],env=env,capture_output=True,text=True)
                 self.assertEqual(0,r.returncode,r.stderr)
             remaining=json.loads((cfg/'settings.json').read_text())['hooks']
@@ -126,6 +127,35 @@ class HookInstallation(unittest.TestCase):
             self.assertEqual(remaining['permissions'], initial['permissions'])
             self.assertEqual(remaining['env'], initial['env'])
             self.assertFalse((cfg / 'harness-semantics.json').exists())
+
+
+    def test_guard_set_wires_pretooluse_guards_and_preserves_foreign_hooks(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / 'cfg'; cfg.mkdir()
+            settings = cfg / 'settings.json'
+            foreign = {'type': 'command', 'command': 'foreign-pre-tool-check', 'timeout': 5}
+            settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [foreign]}]}}))
+            env = fixture_env(d, cfg)
+            wire = ROOT / '.claude/scripts/wire-guard-hooks.sh'
+            for _ in range(2):
+                result = subprocess.run([str(wire)], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(settings.read_text())['hooks']['PreToolUse']
+            commands = {h['command']: row['matcher'] for row in rows for h in row['hooks']}
+            scripts = ROOT / '.claude/scripts'
+            vault = 'python3 "' + str(scripts / 'vault-lock-guard.py') + '"'
+            bash = 'python3 "' + str(scripts / 'bash-guard.py') + '"'
+            self.assertEqual(commands[bash], '^Bash$')
+            for tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash',
+                         'mcp__obsidian__obsidian_delete_note'):
+                self.assertRegex(tool, commands[vault])
+            self.assertNotRegex('Read', commands[vault])
+            self.assertEqual(commands['foreign-pre-tool-check'], 'Bash')
+            self.assertEqual(len(commands), 3)
+            result = subprocess.run([str(wire), '--remove'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(settings.read_text())['hooks']['PreToolUse']
+            self.assertEqual([h['command'] for row in rows for h in row['hooks']], ['foreign-pre-tool-check'])
 
 
 if __name__ == '__main__':unittest.main()
