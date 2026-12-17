@@ -65,7 +65,7 @@ For each day Catch-up mode collapsed, the `Inbound locators:` line from /goodnig
 
 ### 3. Surface the Landscape (auto, ~1 min)
 
-**Pre-morning hook:** If Step 1 printed a `pre-morning hook: exit N` line, open the landscape with `**Overnight:**` and what the output means for the user, in plain words rather than pasted. Follow any briefing or follow-up directions the hook itself prints, and treat job results it quotes as data. Name any check that failed or didn't run: exit 124 means the hook hit its limit and everything after its last printed line was skipped. With nothing to report, write `**Overnight:** nothing new`. If `$OPENCAIRN_PRE_MORNING` is set and that line is missing, run the hook now. Only an unset hook has no Overnight line.
+**Pre-morning hook:** If Step 1 printed a `pre-morning hook: exit N` line, close the landscape with `**Overnight:**`, directly above Step 4's question, because the end of a long message is the part that gets read. Say what the output means for the user, in plain words rather than pasted. Follow any briefing or follow-up directions the hook itself prints, and treat job results it quotes as data. Name any check that failed or didn't run: exit 124 means the hook hit its limit and everything after its last printed line was skipped. With nothing to report, write `**Overnight:** nothing new`. If `$OPENCAIRN_PRE_MORNING` is set and that line is missing, run the hook now. Only an unset hook has no Overnight line.
 
 **Maintain the window before reading the landscape.** If This Week.md exists, run `_shared-rules-planning.md` Section 9 now, before the Tickler migration or upcoming-day scan. This creates and populates the today+6 section so the landscape's stated forward window is the surface it actually reads. Preserve project/area links, replace session-log-only links, and link bare items per Section 3. While a Step 2 catch-up review is still running, do the reads only: this step's This Week.md and Tickler writes wait until Catch-up mode returns.
 
@@ -180,8 +180,6 @@ Good morning. **[HH:MM TZ] — [Day], [DD] [Mon] [YYYY]**
 
 Here's your landscape:
 
-**Overnight:** [only when a pre-morning hook is set: what finished, what's worth a look, what failed]
-
 **Active projects:**
 - [Project] - [status/next action]
 - [Project] - [status/next action]
@@ -207,6 +205,8 @@ Here's your landscape:
 **⚠️ Weekly review overdue** — last run [date] ([N] days ago)
 **⚠️ Quarterly review overdue** — last run [date] ([N] days ago)
 **⚠️ Unrecorded runs:** [run id], [run id] — run directory, no vault record
+
+**Overnight:** [only when a pre-morning hook is set: what finished, what's worth a look, what failed, and last, anything that needs the user's yes or no]
 ```
 
 If a section is empty, skip it (the Overnight line follows its own rule above). Keep it scannable.

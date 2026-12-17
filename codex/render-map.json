@@ -124,8 +124,8 @@
     "morning": {
       "source": ".claude/commands/morning.md",
       "render": "codex/skills/morning/SKILL.md",
-      "source_sha256": "b62caf6a491ff74573430aecf6512320e179eebedeea1d9e2e2bf74fa7e24da4",
-      "render_sha256": "5c9c2046ed626056f47346410f59d555f785ca8ac169e3c24305041bf66042ea"
+      "source_sha256": "1efcdfe01c110d3d5389b88b4b0176b3e2bf86a1858622a9d2ef33f4587c359e",
+      "render_sha256": "b474a2c5e5f81aa8a1575a9868154200e2f167f7476f5f9de185eae9074debd3"
     },
     "ocr": {
       "source": ".claude/commands/ocr.md",
