@@ -262,8 +262,8 @@
     "weekly-hygiene": {
       "source": ".claude/commands/weekly-hygiene.md",
       "render": "codex/skills/weekly-hygiene/SKILL.md",
-      "source_sha256": "92022ea97a55a34d8ddb9bf90f573f498de79b84702fd7953ce8b01e0cb32f07",
-      "render_sha256": "538618f002da2d502cc51e4e53a8d58b6534fcd44defb23447ead3e37867ff8f"
+      "source_sha256": "344c6cfeaac25161ad92a4546ffe27c4bde1e96f98b98d415bb66363750ac93e",
+      "render_sha256": "d8f197d0bfad0e6e1793a0a274e0653b7f49d69b7689d7965b20fd5cebd8d729"
     },
     "weekly-review": {
       "source": ".claude/commands/weekly-review.md",

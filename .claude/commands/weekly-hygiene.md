@@ -25,12 +25,18 @@ You are running a vault hygiene pass. This is purely mechanical/structural maint
 
    ```bash
    "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/resolve-vault.sh"
-   "$VAULT_PATH/.claude/scripts/check-archive-layout.sh" --enforce "$VAULT_PATH"
+   "$VAULT_PATH/.claude/scripts/check-archive-layout.sh" --enforce "$VAULT_PATH" || exit 1
+   if [ -n "${OPENCAIRN_PRE_HYGIENE:-}" ]; then   # the user's own check made in advance, optional
+     if command -v timeout >/dev/null 2>&1; then timeout 120 "$OPENCAIRN_PRE_HYGIENE"; else "$OPENCAIRN_PRE_HYGIENE"; fi
+     echo "pre-hygiene hook: exit $?"
+   fi
    ```
 
    If error, abort. Read `_shared-rules.md` from this skill's own commands directory (`~/.claude/commands/` or `{VAULT}/.claude/commands/`, whichever exists) and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
    Run `date +%F` and retain the local review date for Step 13a.
+
+   **Pre-hygiene hook:** A `pre-hygiene hook: exit 0` line follows a check made earlier by another machine or job. Its findings are leads: confirm each against the live vault before reporting or acting on it. Where it says it covered a step fully within the last 3 days, confirm its findings and skip the rest of that step's gathering; run every other step in full. On any other exit, say so in the report and run every step in full.
 
 1. **Project-Doc Health**
 
