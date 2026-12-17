@@ -2504,11 +2504,13 @@ def validate_post_snapshot_chain(
             die(f"post-review edit overlapped session-owned content: {path}")
 
 
-def fenced(text: str, language: str = "text") -> str:
+def fenced(text: str, language: str = "text", *, verbatim: bool = False) -> str:
     fence = "```"
     while fence in text:
         fence += "`"
-    return f"{fence}{language}\n{text.rstrip()}\n{fence}"
+    # The separating newlines belong to the fence. Preserve captured spans inside.
+    body = text if verbatim else text.rstrip()
+    return f"{fence}{language}\n{body}\n{fence}"
 
 
 def group_full_reads(files: list[dict]) -> list[dict]:
@@ -3012,7 +3014,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 [
                     f"### {item['label']} — `{item.get('source') or 'session read'}`",
                     "",
-                    fenced(item["text"]),
+                    fenced(item["text"], verbatim=True),
                     "",
                 ]
             )
@@ -3039,7 +3041,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                         f"{item.get('captured_at', 'unknown')}; all receipts for this "
                         "source are cumulative)"
                     )
-                lines.extend([heading, "", fenced(item["text"]), ""])
+                lines.extend([heading, "", fenced(item["text"], verbatim=True), ""])
     else:
         lines.append("None.")
 

@@ -542,6 +542,18 @@ class TargetedCompletionTests(unittest.TestCase):
         evidence = self.brief.read_text().split("## Out-of-band evidence", 1)[1].split("## Session write ledger", 1)[0]
         self.assertIn("DEPLOYED revision abc", evidence)
 
+    def test_brief_preserves_captured_span_bytes_between_fence_newlines(self):
+        spans = {"evidence": '  printf "%s" "build log"  ', "prestate": "\told = 1  \r\n\n"}
+        for kind, text in spans.items():
+            result = self.run_review("capture", "--kind", kind, "--label", "Recovered span",
+                                     "--source", "fixture", "--provenance", "primary",
+                                     "--passage", text, stdin=text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.build()
+        brief = self.brief.read_bytes()
+        for text in spans.values():
+            self.assertIn(b"```text\n" + text.encode() + b"\n```", brief)
+
     def test_empty_capture_is_refused(self):
         result = self.run_review("capture", "--kind", "evidence", "--label", "user authorisation",
                                  "--source", "fixture", "--provenance", "primary", stdin=" \n")

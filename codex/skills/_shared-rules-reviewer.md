@@ -139,7 +139,11 @@ Canonical rule for every skill that delegates an audit over "the files this sess
 
 **The rule.** The vault's `.git` is an **auto-save** repo: commits are time-window snapshots, not session boundaries, and concurrent sessions write to the same vault. A file appearing in the same commit as a session's bookkeeping is therefore **not** evidence that session produced it.
 
-Attribute work **only** from the file list embedded in the brief. A changed file that is not on that list belongs to a concurrent session: surface it as an observation, and never
+**Inventory (caller only).** Before marking an unledgered candidate unattributed, run `python3 "{VAULT}/.claude/scripts/park-sections.py" "<day log>" --lookup "{VAULT}" "<path>"` with the full vault-relative path or an absolute or `~/` external path. Append `--exclude N` for a continuation or recheck of entry N in that log. Exit 0 lists every matching session, Files heading and line. Exit 1 means no matching row. On exit 2 report the lookup failure as a coverage gap.
+
+Cite sibling rows as evidence of their work. Check this session’s ledger and actions independently and keep its own edits even on a shared path. Never infer authorship from mtime or a miss.
+
+**Reviewer.** Attribute work **only** from the file list embedded in the brief. A changed file that is not on that list belongs to a concurrent session: surface it as an observation, and never
 
 - add it to `Files Created` / `Files Updated`,
 - open a `Next Steps` loop or `Pickup Context` thread for it, or

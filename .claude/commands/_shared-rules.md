@@ -507,16 +507,28 @@ Canonical rule for every skill that puts a search command inside a runnable bloc
 - **Flags.** `-E` is `--encoding`, not extended-regex — extended syntax is `rg`'s default, so the correct translation *drops* the flag. `rg -nE '<pattern>'` fails with `unknown encoding: <your pattern>`, which reads as a regex error and is not one. `-L` → `--files-without-match`, `-Z` → `--null`, and `-r` is unnecessary since `rg` recurses by default.
 - **Defaults skip files `grep -r` searches, and the skip is not predictable by inspection.** `rg` omits dot-prefixed entries *and* honours `.gitignore`/`.ignore`, and the two interact: a negation (`!*.md`, `!*/`) re-admits hidden paths `rg` would otherwise skip, while an ignore rule excludes plainly visible ones. A third mechanism compounds it: a nested repository or nested ignore file **restarts** the rule set, so the enclosing tree's rules stop applying below that point. Reach is hidden-skip **and** ignore rules **and** where those rules stop, so reading any one of them mispredicts it in **both** directions — the same command can reach one dot-directory and silently miss its sibling. The failure is always the same shape: an unsearched tree reporting as a clean negative.
 
-  **Prove reach by enumeration, and distrust the obvious controls.** Planting a match proves reach to *that path only*, and choosing which path to plant is itself the prediction this rule forbids. A `grep -r` cross-check can be worse than nothing: where the harness shadows `grep` with an *ignore-aware* engine — a sharper case than the opening paragraph's substitution, since the replacement honours the same ignore rules as `rg`, the control inherits the same blind spot and agrees with the thing under test whether or not reach is complete. Enumerate against the real binaries instead, scoped to the type you are sweeping:
+  **Compare actual hits.** A planted match proves reach to one path. A file listing cannot show whether the search skips a file containing NUL bytes. A shell function named `grep` may honour the same ignores as `rg`, so use an independent binary.
 
-  **Diff the hit sets, not the file lists.** A file-listing comparison is itself confirmatory-only, for two reasons that both under-report: an explicit `-g` glob **outranks** an ignore rule, so a file-level-ignored path is *listed* by `rg --files` and still never opened by `rg -l` (only directory-level ignores survive, because a pruned directory is never walked); and a file containing a NUL byte is listed but then skipped as binary, silently, with nothing on stderr. Run the search itself both ways:
+  Run from the target directory with the exact `rg` flags under review. This Bash example searches regular `*.md` files under `.`, including hidden, ignored and NUL-bearing files, without following symlinks. Set a case-sensitive, single-line literal and a known matching path (including `./`). To test a weaker sweep, drop `--no-ignore` from `rg` alone.
 
   ```bash
-  diff <(rg -l '<pattern>' | sort) \
-       <(grep -rl '<pattern>' --include='<glob>' . | sed 's|^\./||' | sort)
+  (
+    set -o pipefail
+    export LC_ALL=C
+    needle='-marker[1].'
+    known='./visible.md'
+    tmp=$(mktemp -d) || exit 2
+    trap 'rm -rf -- "$tmp"' EXIT
+    rg --no-config --hidden --no-ignore --encoding none -aFl0 -g '*.md' -- "$needle" . |
+      sort -z >"$tmp/sweep" || exit 2
+    /usr/bin/grep -raFlZ --include='*.md' -- "$needle" . |
+      sort -z >"$tmp/control" || exit 2
+    /usr/bin/grep -zFx -- "$known" "$tmp/control" >/dev/null || exit 2
+    cmp "$tmp/sweep" "$tmp/control"
+  )
   ```
 
-  Every `>` line is a file the real binary matched and `rg` did not, so an **empty `>` set is the pass observation**. Use a genuinely present pattern, and invoke the control by an absolute path (`/usr/bin/grep`, or the BSD equivalent on macOS) if the shell may shadow it — a control sharing the blind spot agrees either way. `--hidden --no-ignore` forces full reach. Until that has been run, an `rg` null over such a tree is a statement about your flags, not about the tree.
+  Only exit 0 passes. Both searches must succeed, the control must contain the known path and the sorted NUL-delimited paths must agree byte for byte. Treat a mismatch (1) or any other failure as unverified coverage. This requires GNU grep at the shown path and `sort -z`. Check local equivalents before adapting it.
 - **Ordering.** `rg` walks in parallel, so output order is not stable across runs. Pipe through `sort` before diffing two runs or feeding a comparison.
 
 **Verify a swap; never assume it.** Byte-compare against the real binary on input exercising the pattern's edge cases: `diff <(/usr/bin/grep -nE '<p>' f) <(rg -n '<p>' f)` — substitute the BSD path on macOS, where the system binary is not GNU and the comparison is a different one. Two traps when building that control, both of which make a *correct* candidate look broken: `command` is a shell builtin, so `xargs … command grep` cannot exec it; and a single-file test cannot detect a lost `--null`, so include a filename containing a space.

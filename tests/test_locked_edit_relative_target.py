@@ -45,7 +45,8 @@ class RelativeTargetTests(unittest.TestCase):
         except (NotImplementedError, OSError) as exc:
             self.skipTest(f"Symlinks unavailable: {exc}")
 
-    def assert_rejected_without_changes(self, target, env=None):
+    def assert_rejected_without_changes(self, target, env=None, *, mode="--append",
+                                        args=(), payload="two\n", code=1):
         # Captures locks, receipts and new directories as well as file contents.
         def snapshot():
             return {str(p.relative_to(self.root)): (
@@ -53,10 +54,57 @@ class RelativeTargetTests(unittest.TestCase):
                 ("dir",) if p.is_dir() else ("file", p.read_bytes())
             ) for p in self.root.rglob("*")}
         before = snapshot()
-        result = self.run_edit(target, env=env)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        result = self.run_edit(target, mode, *args, payload=payload, env=env)
+        self.assertEqual(result.returncode, code, result.stderr)
         self.assertEqual(snapshot(), before)
         return result
+
+    def test_missing_replacement_leaves_no_directories_or_locks(self):
+        digest = hashlib.sha256(b"one\n").hexdigest()
+        literal = f"one\n{SEP}\ntwo\n"
+        cases = [
+            ("--replace", (), literal),
+            ("--replace-all", (), literal),
+            ("--replace-many", (), json.dumps([{"old": "one", "new": "two"}])),
+            ("--replace-whole", (digest,), "two\n"),
+        ]
+        for mode, args, payload in cases:
+            for parent in ("missing", "empty", "existing lock"):
+                with self.subTest(mode=mode, parent=parent):
+                    relative = f"Reports/{mode}/{parent}/Note.md"
+                    target = self.vault / relative
+                    other = self.elsewhere / relative
+                    other.parent.mkdir(parents=True)
+                    other.write_bytes(b"one\n")
+                    if parent != "missing":
+                        target.parent.mkdir(parents=True)
+                    if parent == "existing lock":
+                        (target.parent / ".Note.md.lock").write_bytes(b"keep")
+                    result = self.assert_rejected_without_changes(
+                        relative, mode=mode, args=args, payload=payload, code=2)
+                    expected = f"Target file does not exist: {target.as_posix()}"
+                    if mode == "--replace-whole":
+                        expected = (f"Target changed since snapshot read: {target.as_posix()} "
+                                    f"(expected {digest}, found MISSING)")
+                    self.assertEqual(result.stderr, expected + "\n")
+                    self.assertEqual(result.stdout, "")
+
+    def test_missing_replacement_preserves_usage_errors(self):
+        for mode, args, payload, diagnostic in [
+            ("--replace", (), "one", "No separator line found"),
+            ("--replace-all", (), "one", "No separator line found"),
+            ("--replace-many", (), "[]", "stdin must be a non-empty JSON array"),
+            ("--replace-whole", ("invalid",), "two", "Invalid expected snapshot"),
+        ]:
+            with self.subTest(mode=mode):
+                result = self.assert_rejected_without_changes(
+                    f"Reports/{mode}/Note.md", mode=mode, args=args, payload=payload)
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_missing_replacement_checks_vault_boundary_first(self):
+        result = self.assert_rejected_without_changes(
+            "../outside/Note.md", mode="--replace", payload=f"one\n{SEP}\ntwo\n")
+        self.assertIn("escapes VAULT_PATH", result.stderr)
 
     def test_relative_target_uses_vault_even_when_cwd_has_same_file(self):
         other = self.elsewhere / "01 Now" / "Plan.md"

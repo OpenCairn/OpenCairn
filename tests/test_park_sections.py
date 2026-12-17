@@ -75,5 +75,102 @@ class Sections(unittest.TestCase):
         self.check_log(None)
 
 
+DAY = """# Engineering log
+## Session 2 - API design
+### Files Created
+- `Build Tools/Plan - API.md` - add endpoints
+- `Other/Plan - API.md` - separate component
+- `Build Tools/Notes.md` - mentions `Build Tools/Plan - API.md`
+- `Build Tools/Plan - API.md.bak` - backup
+### Files Updated
+- `~/Build Tools/generate.py` - support imports
+```markdown
+## Session 8 - example
+### Files Deleted
+- `Build Tools/Plan - API.md` - example
+```
+### Pickup Context
+- `Build Tools/Plan - API.md` - revisit
+## Session 10 - API tests
+### Files Updated
+- `Build Tools/Plan - API.md` - note test cases
+- Build Tools/test api.py — add coverage
+- `Build Tools/Plan - API.md`, `Other/Plan - API.md` - grouped
+- `Build Tools/Plan - API.md` (remote) - off host
+- `Build Tools/*.md` - glob
+### Files Deleted
+- `Build Tools/old api.py` - retire prototype
+### Files Updated (example)
+- `Build Tools/Plan - API.md` - invalid heading
+## Session 20 - API migration
+### Files Updated
+- `Build Tools/Plan - API.md` - describe migration
+### Files Deleted
+- `Build Tools/old api.py` (deleted) - remove restored copy
+## Appendix
+### Files Created
+- `Build Tools/Plan - API.md` - unrelated example
+"""
+
+
+class Lookup(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.home = Path(d.name).resolve()
+        self.vault = self.home / "Project Vault"
+        self.vault.mkdir()
+        self.log = self.vault / "day log.md"
+        self.log.write_bytes(DAY.replace("\n", "\r\n").encode())
+
+    def lookup(self, path, *args, expected="", error=False):
+        before = self.log.read_bytes() if self.log.exists() else None
+        p = subprocess.run([sys.executable, SCRIPT, self.log, "--lookup", self.vault,
+                            path, *args], env=dict(os.environ, HOME=str(self.home)),
+                           capture_output=True, text=True)
+        self.assertEqual(self.log.read_bytes() if self.log.exists() else None, before)
+        self.assertEqual(p.returncode, 2 if error else int(not expected), p.stderr)
+        self.assertEqual(p.stdout, expected)
+        if error:
+            self.assertIn("check log path and UTF-8 encoding", p.stderr)
+        else:
+            self.assertEqual(p.stderr, "")
+
+    def test_shared_edit_and_continuation(self):
+        path = "Build Tools/Plan - API.md"
+        created = "Session 2\tFiles Created\tL4\n"
+        updated = "Session 10\tFiles Updated\tL19\n"
+        current = "Session 20\tFiles Updated\tL30\n"
+        self.lookup(path, expected=created + updated + current)
+        self.lookup(self.vault / path, "--exclude", "20", expected=created + updated)
+        self.lookup(path, "--exclude", "2", expected=updated + current)
+        self.lookup("Other/Plan - API.md", expected="Session 2\tFiles Created\tL5\n")
+        self.lookup("Other/Plan - API.md", "--exclude", "2")
+
+    def test_deleted_and_unquoted(self):
+        path = "Build Tools/old api.py"
+        self.assertFalse((self.vault / path).exists())
+        self.lookup(path, expected="Session 10\tFiles Deleted\tL25\nSession 20\tFiles Deleted\tL32\n")
+        self.lookup("Build Tools/test api.py", expected="Session 10\tFiles Updated\tL20\n")
+
+    def test_external_paths(self):
+        path = "Build Tools/generate.py"
+        hit = "Session 2\tFiles Updated\tL9\n"
+        self.lookup(self.home / path, expected=hit)
+        self.lookup("~/" + path, expected=hit)
+        self.lookup(path)
+        self.log.write_text(DAY.replace("~/", str(self.home) + "/"))
+        self.lookup("~/" + path, expected=hit)
+
+    def test_miss_and_read_errors(self):
+        for path in ("Plan - API.md", "Build Tools/plan - API.md", "Build Tools/*.md",
+                     "Build Tools/Plan", "Elsewhere/Plan - API.md"):
+            self.lookup(path)
+        self.log.write_bytes(b"\xff")
+        self.lookup("Plan - API.md", error=True)
+        self.log.unlink()
+        self.lookup("Plan - API.md", error=True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,8 +14,10 @@ the output.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -24,6 +26,11 @@ import numpy as np
 
 MODEL = 'handy-computer/parakeet-tdt-0.6b-v3-gguf/parakeet-tdt-0.6b-v3-Q8_0.gguf'
 MIN_SPLIT_SECONDS = 5
+
+
+def valid_timing(value):
+    # Exclude booleans and bound large JSON integers before float arithmetic.
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def chunk_bounds(audio, rate=16000):
@@ -54,18 +61,24 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
     with wave.open(str(wav_path)) as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getcomptype()) != (16000, 1, 2, 'NONE'):
             raise ValueError('Input must be uncompressed 16kHz mono signed 16-bit PCM WAV')
-        audio = np.frombuffer(wav.readframes(wav.getnframes()), dtype='<i2').copy()
+        frames = wav.getnframes()
+        expected = frames * wav.getsampwidth()
+        pcm = wav.readframes(frames)
+        if len(pcm) != expected:
+            raise ValueError(f'Truncated WAV: expected {frames} frames ({expected} bytes), '
+                             f'read {len(pcm)} bytes')
+        audio = np.frombuffer(pcm, dtype='<i2')
     if not len(audio):
         raise ValueError('Input WAV is empty')
     scratch = Path(tempfile.mkdtemp(prefix='handy-gguf-'))
     segments = []
-    inference_seconds = 0
+    inference_ms = 0.0
     backends = set()
     started = time.monotonic()
     split = []
 
     def run(label, a, b):
-        nonlocal inference_seconds
+        nonlocal inference_ms
         path = scratch / f'{label}.wav'
         with wave.open(str(path), 'wb') as wav:
             wav.setnchannels(1)
@@ -92,18 +105,30 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
             run(label + 'b', m, b)
             return
         lines = [line for line in result.stdout.splitlines() if line.strip().startswith('{')]
-        row = json.loads(lines[-1])
+        try:
+            row = json.loads(lines[-1])
+        except (IndexError, ValueError) as exc:
+            raise RuntimeError(f'Invalid decoder JSON on chunk {label}; see {scratch}') from exc
         backend = row.get('bound_backend', '')
-        backends.add(backend)
         gpu_bound = any(kind in backend.lower() for kind in ('vulkan', 'metal', 'cuda'))
         if not gpu_bound and not (allow_cpu and backend.lower() == 'cpu'):
             raise RuntimeError(f'No verified GPU binding ({backend!r}); see {scratch}. '
                                'Use --allow-cpu only for a deliberate CPU run.')
         if row.get('model') != model or not isinstance(row.get('text'), str):
             raise RuntimeError(f'Unexpected model/output on chunk {label}; see {scratch}')
-        if abs(row['audio_secs'] - (b - a) / 16000) > 0.1:
-            raise RuntimeError(f'Audio duration mismatch on chunk {label}; see {scratch}')
-        inference_seconds += row['transcribe_ms'][0] / 1000
+        duration = row.get('audio_secs')
+        if not valid_timing(duration) or duration == 0:
+            raise RuntimeError(f'Invalid audio_secs on chunk {label}; see {scratch}')
+        if abs(duration - (b - a) / 16000) > 0.1:
+            raise RuntimeError(f'Audio duration mismatch (audio_secs) on chunk {label}; see {scratch}')
+        times = row.get('transcribe_ms')
+        if not isinstance(times, list) or not times or not valid_timing(times[0]):
+            raise RuntimeError(f'Invalid transcribe_ms on chunk {label}; see {scratch}')
+        total = inference_ms + times[0]
+        if not math.isfinite(total):
+            raise RuntimeError(f'Non-finite transcribe_ms total on chunk {label}; see {scratch}')
+        inference_ms = total
+        backends.add(backend)
         segments.append({'start': a / 16000, 'end': b / 16000, 'text': row['text']})
 
     for i, (a, b) in enumerate(chunk_bounds(audio)):
@@ -113,7 +138,7 @@ def transcribe(wav_path, output, handy='handy', model=MODEL, allow_cpu=False):
         'engine_metadata': {
             'backend': sorted(backends), 'duration_seconds': len(audio) / 16000,
             'audio_sha256': hashlib.sha256(audio.tobytes()).hexdigest(),
-            'inference_seconds': inference_seconds, 'wall_seconds': time.monotonic() - started,
+            'inference_seconds': inference_ms / 1000, 'wall_seconds': time.monotonic() - started,
             'diagnostics': str(scratch), 'segmentation': 'quiet-boundary chunks; no audio discarded',
             'split_chunks': split,
             'language': 'English source required by this adapter; not detected',

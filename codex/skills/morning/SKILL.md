@@ -32,6 +32,18 @@ This routine handles all four without forcing you into one mode. Start operation
 
 If error, abort. Read `~/.codex/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
+**Sync conflicts (read-only).** Before planning reads or Goodnight catch-up, scan the live vault including `06 Archive/`.
+
+```bash
+find "{VAULT}" -type d \( -name .trash -o -name .git -o -name .stversions \) -prune -o \
+  -type f \( -name '*.sync-conflict-*' -o -iname '*conflicted copy*' \) ! -name '*.lock' -print ||
+  { echo "Sync conflict scan incomplete" >&2; exit 1; }
+```
+
+Report scan failures and pause catch-up and planning writes until a successful rescan. Flag each copy and its base path immediately. Keep the extension when stripping Syncthing’s `.sync-conflict-<date>-<time>-<id>` or Obsidian’s ` (Conflicted copy …)`. Flag a missing base as an orphan. Never delete, merge or rename either file.
+
+**This gate overrides later write instructions.** Pass affected paths to Goodnight and exclude copies from planning inputs. Until reviewed reconciliation, defer writes to either path and any operation depending on them (including both sides of a Tickler transfer). Continue unrelated work.
+
 ### 1. Check current date/time
 
 ```bash
@@ -57,14 +69,45 @@ For each day Catch-up mode collapsed, the `Inbound locators:` line from $goodnig
 
 **Maintain the window before reading the landscape.** If This Week.md exists, run `_shared-rules-planning.md` Section 9 now, before the Tickler migration or upcoming-day scan. This creates and populates the today+6 section so the landscape's stated forward window is the surface it actually reads. Preserve project/area links, replace session-log-only links, and link bare items per Section 3. While a Step 2 catch-up review is still running, do the reads only: this step's This Week.md and Tickler writes wait until Catch-up mode returns.
 
-**Weather forecast:** Fetch the 7-day forecast from the Open-Meteo API (free, no key). Determine the user's current city from AGENTS.md context (TZ field, travel status, or This Week.md location banner), resolve its coordinates — if not already known, use Open-Meteo's geocoding endpoint (`curl -sf "https://geocoding-api.open-meteo.com/v1/search?name=CITY&count=1"`, take `latitude`/`longitude` from the first result; do not guess coordinates) — and run:
+**Weather forecast.** Use the current city and timezone from AGENTS.md or the This Week.md location banner. Set `CITY` and `TZ` below. Keep `celsius` unless the user's home locale prefers `fahrenheit` (e.g. `en_US`), regardless of travel. Supply known latitude and longitude in the empty arguments or leave both empty to geocode. Never guess.
 
 ```bash
-curl -sf "https://api.open-meteo.com/v1/forecast?latitude=LAT&longitude=LON&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation&timezone=TZ&forecast_days=7"
-```
-API returns Celsius by default. Keep Celsius unless the user's **locale** (AGENTS.md, e.g. `en_US`) uses Fahrenheit — only then add `&temperature_unit=fahrenheit`. Base this on locale/home preference, **never** on the current travel location: a Celsius user travelling in the US still wants Celsius.
+python3 - 'CITY' 'TZ' 'celsius' '' '' <<'PY'
+import json, math, subprocess, sys
+from urllib.parse import urlencode
 
-Parse the JSON and format as a compact markdown block:
+def fetch(url, **params):
+    return json.loads(subprocess.check_output([
+        "curl", "-q", "-sf", "--connect-timeout", "3", "--max-time", "8",
+        url + "?" + urlencode(params, safe=",")]))
+
+city, zone, unit, lat, lon = sys.argv[1:]
+current = "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation"
+daily = "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code"
+try:
+    if not lat and not lon:
+        place = fetch("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1)["results"][0]
+        lat, lon = place["latitude"], place["longitude"]
+    if not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180):
+        raise ValueError
+    units = {"temperature_unit": unit} if unit == "fahrenheit" else {}
+    data = fetch("https://api.open-meteo.com/v1/forecast", latitude=lat, longitude=lon,
+                 daily=daily, current=current, timezone=zone, forecast_days=7, **units)
+    now, days = data["current"], data["daily"]
+    rows = [days[key] for key in daily.split(",")]
+    dates = days["time"]
+    if (isinstance(dates, list) and len(dates) == 7 and all(isinstance(d, str) and d for d in dates)
+            and all(len(row) == 7 for row in rows)
+            and all(math.isfinite(now[key]) for key in current.split(","))
+            and all(math.isfinite(value) for row in rows for value in row)):
+        print(json.dumps(data, allow_nan=False))
+except (OSError, subprocess.CalledProcessError, LookupError, TypeError, ValueError, OverflowError):
+    pass
+PY
+```
+
+On timeout, error, empty or incomplete output, silently skip weather. Leave existing weather untouched and continue to active projects. Format only complete results as follows.
+
 ```
 **Weather (City):** 25°C now, humidity 88%, wind 9 km/h
 **Forecast:** ☁️ Sat 28/25°C · 🌦️ Sun 27/23°C, 33% rain · ...
@@ -75,9 +118,7 @@ WMO weather codes → emoji: 0 ☀️, 1 🌤️, 2 ⛅, 3 ☁️, 45/48 🌫️
 
 **⛔ The `HH:MM` in the `*Updated ...*` stamp must come from a `date +"%a %d %b %H:%M %Z"` result you have already seen** — never estimated from when you think the fetch happened (`_shared-rules.md` §19, clock values: two calls, ordered).
 
-If the API call fails (no internet, timeout), skip silently — weather is nice-to-have, not blocking.
-
-Include the weather output in the landscape presentation, and if This Week.md exists, update or insert the weather block in the banner area (after the `**Location:**` line, before the `---` separator that divides the banner from the day sections). If the file has no banner — no `**Location:**` line, no `---` — insert the block directly after the `# This Week — ...` heading and add a `**Location:** [current city]` line above it and a `---` below it, so the banner matches the Step 7 creation skeleton from then on. Replace any existing `**Weather` / `**Forecast:**` / `*Updated ... via Open-Meteo*` lines with the fresh output.
+On success, show the block in the landscape. If This Week.md exists and writes are clear under Steps 0 and 2, insert or replace the whole weather block between `**Location:**` and `---`. If the banner is missing, create it under the main heading per Step 7.
 
 **Drop any `**Status:**` line from the banner.** Deprecated — duplicates today's day section, drifts the moment the plan shifts mid-session, and creates a second authoritative surface for today's focus that can silently diverge from the day section (which is the real artefact). Keep `**Location:**` (stable travel context) and the weather block (external, refreshed); remove any legacy `**Status:**` line on this morning's pass.
 
@@ -109,6 +150,7 @@ Read and present:
   Show each `UNRECORDED` id in the landscape. A run still in progress also appears, so read its ledger first; for a finished one, offer a retrospective record from its run directory (resume note, ledger). `no run directories found` (no unattended runs, or the roots are not configured) or no `UNRECORDED` line: skip silently. Report `not checked` as such, never as "all recorded".
 - **Disciplines reminder:** Read `{VAULT}/07 System/Context - Direction.md` (skip if file doesn't exist). If a Disciplines section exists with active items, include a one-line reminder in the landscape output. Light touch — just surface the list, don't track or nag.
 - **Time-sensitive items:** Scan dated entries in the root docs' existing task/action sections and recent sessions for deadlines and urgencies
+  - For each project deliverable, show its explicit due date and project link. From the project already read, add the next open action for that deliverable or its recorded dependency. If neither is clear, say “No clear next step”. Show deliverables already on the day plan only once in the briefing, with those details. Keep other deadlines as usual.
 - **Working Memory status:** Check `{VAULT}/01 Now/Working memory.md` (skip if file doesn't exist). Count unchecked items (`- [ ]`) and total lines. If unchecked count > 30 or total lines > 300, flag in landscape output:
   ```
   **⚠️ Working Memory overflow** — [N] unchecked items, [L] lines. Consider a triage pass (a Working-Memory processing skill if you have one; `$inbox-processor` only covers `02 Inbox/`, not this file).
@@ -159,6 +201,7 @@ Here's your landscape:
 **Disciplines:** [Discipline 1] · [Discipline 2] · [Discipline 3]
 
 **Time-sensitive:**
+- Release notes due 14 May · Check the changelog → [[03 Projects/App Release]]
 - [Item] - [deadline]
 
 **⚠️ Weekly review overdue** — last run [date] ([N] days ago)

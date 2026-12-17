@@ -964,13 +964,25 @@ else
     cat > "$STDIN_FILE"
 fi
 
-LOCK_FILE="$(_lock_path_for "$TARGET")"
-mkdir -p "$(dirname "$TARGET")"
+# Never create a parent or open a sentinel for a missing replacement target.
+# Preserve the miss through payload validation (usage errors still exit 1),
+# even if another writer creates the note in the meantime.
+MISSING_TARGET=0
+case "$MODE" in
+    --replace|--replace-all|--replace-many|--replace-whole)
+        if [ "$EXPECTED_SNAPSHOT" != MISSING ] && [ ! -e "$TARGET" ]; then
+            MISSING_TARGET=1
+        fi
+        ;;
+esac
 
-_lock "$LOCK_FILE" 10 || { echo "Failed to acquire lock for $TARGET" >&2; exit 1; }
-# _lock replaces the EXIT trap with its own release; put the temp-file cleanup
-# back beside it so an exit while the lock is held does both.
-trap '_unlock; _le_cleanup' EXIT
+if [ "$MISSING_TARGET" = 0 ]; then
+    LOCK_FILE="$(_lock_path_for "$TARGET")"
+    mkdir -p "$(dirname "$TARGET")"
+    _lock "$LOCK_FILE" 10 || { echo "Failed to acquire lock for $TARGET" >&2; exit 1; }
+    # _lock replaces the EXIT trap with its own release; restore cleanup too.
+    trap '_unlock; _le_cleanup' EXIT
+fi
 
 # All file I/O and matching happens in python (literal, atomic via os.replace),
 # while bash holds the cross-platform lock. python reads the payload from the
@@ -985,16 +997,22 @@ export _LE_SECTION_NO_REPLACEMENT="$SECTION_NO_REPLACEMENT"
 export _LE_RECEIPT_FILE="$RECEIPT_TMP"
 
 set +e
-"$PYTHON_BIN" - <<'PY'
+"$PYTHON_BIN" - "$MISSING_TARGET" <<'PY'
 import datetime, difflib, hashlib, json, os, re, sys, tempfile
 
+missing_target = sys.argv[1] == "1"
 target = os.environ["_LE_TARGET"]
 mode   = os.environ["_LE_MODE"]
 sep    = os.environ["_LE_SEP"]
 with open(os.environ["_LE_STDIN_FILE"], "rb") as _f:
     stdin_bytes = _f.read()
 
+def target_exists():
+    return not missing_target and os.path.exists(target)
+
 def atomic_write(path, data):
+    if missing_target:
+        sys.exit("Refusing to write without a target lock")
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".le-", suffix=".tmp")
     try:
@@ -1150,7 +1168,7 @@ def write_receipt(before, after, old_text=None, new_text=None, occurrences=None,
     except Exception as exc:
         sys.stderr.write("WARNING: locked-edit receipt unavailable: %s\n" % exc)
 
-if os.path.exists(target):
+if target_exists():
     with open(target, "rb") as _f:
         before_bytes = _f.read()
 else:
@@ -1161,7 +1179,7 @@ if mode == "--replace-whole":
     if expected != "MISSING" and not re.fullmatch(r"[0-9a-f]{64}", expected):
         sys.stderr.write("Invalid expected snapshot for --replace-whole: use a lowercase SHA-256 or MISSING\n")
         sys.exit(1)
-    if os.path.exists(target):
+    if target_exists():
         with open(target, "rb") as f:
             current = f.read()
         actual = hashlib.sha256(current).hexdigest()
@@ -1222,7 +1240,7 @@ if mode == "--replace-many":
         if not pair["old"]:
             usage("pair %d of %d has an empty old string" % (number, total))
 
-    if not os.path.exists(target):
+    if not target_exists():
         sys.stderr.write("Target file does not exist: %s\n" % target)
         sys.exit(2)
     content = before_bytes.decode("utf-8")
@@ -1383,7 +1401,7 @@ new = "\n".join(lines[sep_idx + 1:])
 if new.endswith("\n"):
     new = new[:-1]
 
-if not os.path.exists(target):
+if not target_exists():
     sys.stderr.write("Target file does not exist: %s\n" % target)
     sys.exit(2)
 content = before_bytes.decode("utf-8")
@@ -1408,6 +1426,10 @@ sys.exit(0)
 PY
 RC=$?
 set -e
+
+if [ "$MISSING_TARGET" = 1 ]; then
+    exit "$RC"
+fi
 
 # --delete-section reserves stdout for the section text, so its confirmation
 # goes to stderr.
