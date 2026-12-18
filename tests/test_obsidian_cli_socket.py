@@ -105,6 +105,8 @@ class SocketClientTests(unittest.TestCase):
         self.env = isolate_session(os.environ.copy(), self.root / "state", "socket-client-test")
         self.env.update(XDG_RUNTIME_DIR=str(self.runtime), OBSIDIAN_CLI_SOCKET_TIMEOUT_SECONDS="1")
         self.env.pop("OBSIDIAN_DESKTOP", None)
+        # Never start a real desktop app from a test; launch tests opt back in.
+        self.env["OBSIDIAN_CLI_NO_LAUNCH"] = "1"
 
     def run_client(self, *args, client=CLIENT):
         return subprocess.run([sys.executable, str(client), *args], cwd=self.root,
@@ -250,6 +252,66 @@ class SocketClientTests(unittest.TestCase):
             result = self.run_client("help", "move")
         self.assertEqual(result.stdout, HELP)
         self.assert_request(server, ["help", "move"])
+
+    def counting_launcher(self, body=""):
+        count = self.root / "launches"
+        launcher = self.root / "launch-desktop"
+        launcher.write_text("#!/usr/bin/env python3\n"
+                            f"open({str(count)!r}, 'a').write('launch\\n')\n" + body)
+        launcher.chmod(0o755)
+        return launcher, count
+
+    def test_closed_app_is_launched_detached_then_command_runs(self):
+        server = ("import os, socket, time\n"
+                  "time.sleep(0.3)\n"
+                  f"path = {str(self.runtime / '.obsidian-cli.sock')!r}\n"
+                  "s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen()\n"
+                  "replies = [b'Error: Command \"version\" not found.\\n', b'1.0.0\\n', None]\n"
+                  "for reply in replies:\n"
+                  "    c, _ = s.accept(); c.makefile('rb').readline()\n"
+                  f"    c.sendall(reply or {HELP!r}); c.close()\n"
+                  "s.close(); os.unlink(path)\n")
+        launcher, count = self.counting_launcher(server)
+        self.env.pop("OBSIDIAN_CLI_NO_LAUNCH")
+        self.env.update(OBSIDIAN_DESKTOP=str(launcher), OBSIDIAN_CLI_LAUNCH_TIMEOUT_SECONDS="4",
+                        DISPLAY=self.env.get("DISPLAY") or ":fixture")
+        result = self.run_client("help", "move")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, HELP)
+        self.assertIn(b"started it with", result.stderr)
+        self.assertEqual(count.read_text(), "launch\n")
+        self.assertTrue((self.runtime / ".obsidian-cli-launch").exists())
+
+    def test_opt_out_and_permission_refusal_never_launch(self):
+        launcher, count = self.counting_launcher()
+        self.env["OBSIDIAN_DESKTOP"] = str(launcher)
+        result = self.run_client("version")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"OBSIDIAN_CLI_NO_LAUNCH=1", result.stderr)
+        self.env.pop("OBSIDIAN_CLI_NO_LAUNCH")
+        path = self.runtime / ".obsidian-cli.sock"
+        with socket.socket(socket.AF_UNIX) as refusing:
+            refusing.bind(str(path)); refusing.listen()
+            path.chmod(0)
+            try:
+                result = self.run_client("version")
+            finally:
+                path.chmod(0o700)
+        if os.geteuid() != 0:
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"Permission denied", result.stderr)
+        self.assertFalse(count.exists())
+
+    def test_recent_launch_waits_without_relaunching(self):
+        launcher, count = self.counting_launcher()
+        (self.runtime / ".obsidian-cli-launch").touch()
+        self.env.pop("OBSIDIAN_CLI_NO_LAUNCH")
+        self.env.update(OBSIDIAN_DESKTOP=str(launcher), OBSIDIAN_CLI_LAUNCH_TIMEOUT_SECONDS="1",
+                        DISPLAY=self.env.get("DISPLAY") or ":fixture")
+        result = self.run_client("version")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"did not answer commands", result.stderr)
+        self.assertFalse(count.exists())
 
     def test_missing_configured_launcher_fails_honestly(self):
         self.env["OBSIDIAN_DESKTOP"] = str(self.root / "absent-desktop")

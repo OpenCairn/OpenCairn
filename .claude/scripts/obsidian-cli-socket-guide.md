@@ -1,10 +1,12 @@
 # Obsidian command-socket client
 
-`obsidian-cli-socket.py` sends commands to the already running app through its Unix socket. It avoids Electron startup for command calls; it does not start the app, grant socket permissions, or exempt vault writes from the canonical lock wrapper. The established request framing was used with Obsidian 1.13.7; fixtures verify transport and failure handling, not every app command or platform.
+`obsidian-cli-socket.py` sends commands to the app through its Unix socket. It never runs the Electron CLI for command calls. When the app is closed it starts the desktop launcher (below) and waits until the app answers commands. It does not grant socket permissions or exempt vault writes from the canonical lock wrapper. The established request framing was used with Obsidian 1.13.7; fixtures verify transport and failure handling, not every app command or platform.
 
 Use the reviewed executable as `OBSIDIAN_CLI` for locked moves, or install it as the `obsidian` command sender after checking the existing destination and preserving its launcher. The script uses `$XDG_RUNTIME_DIR/.obsidian-cli.sock`, with the existing home-directory fallback when that variable is unset. An isolated app test needs its own runtime directory as well as its own profile: profiles alone share the socket.
 
-No arguments or an `obsidian://` URI delegates to the executable path in `OBSIDIAN_DESKTOP`, or `obsidian-desktop` on PATH. Keep that launcher separate; its existing desktop flags belong there. CLI commands never take the desktop route. An unavailable launcher is an error, not permission to guess another install path.
+No arguments or an `obsidian://` URI delegates to the executable path in `OBSIDIAN_DESKTOP`, or `obsidian-desktop` on PATH. Keep that launcher separate; its existing desktop flags belong there. An unavailable launcher is an error, not permission to guess another install path.
+
+When a command finds no socket, or a socket that refuses connections, the client starts that launcher detached and probes with `version` until a non-error reply arrives (the socket opens before commands are registered) or `OBSIDIAN_CLI_LAUNCH_TIMEOUT_SECONDS` (default 60, maximum 120) runs out. On Linux it needs `DISPLAY` or `WAYLAND_DISPLAY`. A permission refusal never launches. A `.obsidian-cli-launch` marker in the runtime directory stops calls inside that window from launching again. Set `OBSIDIAN_CLI_NO_LAUNCH=1` to fail instead; tests and isolated runtime directories should set it, because the real launcher forwards to the running app, whose socket is elsewhere.
 
 ```bash
 "<installed-client>" version
