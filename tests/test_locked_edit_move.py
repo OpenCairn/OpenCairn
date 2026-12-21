@@ -221,6 +221,22 @@ class LockedEditMoveTests(unittest.TestCase):
             env=self.environment(**env),
         )
 
+    def test_version_success_cannot_authorise_a_different_vault(self):
+        source = self.vault / "Old" / "Capture.md"
+        destination = self.vault / "New" / "Capture.md"
+        source.write_text("keep me\n", encoding="utf-8")
+        other = self.root / "other"
+        other.mkdir()
+        result = self.run_move(source, destination, MOCK_ACTIVE_VAULT=str(other))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("active vault does not match", result.stderr)
+        self.assertEqual(source.read_text(encoding="utf-8"), "keep me\n")
+        self.assertFalse(destination.exists())
+        result = self.run_move(source, destination, MOCK_ACTIVE_VAULT=str(self.vault))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(destination.read_text(encoding="utf-8"), "keep me\n")
+        self.assertFalse(source.exists())
+
     def test_relative_source_and_destination_resolve_from_vault(self) -> None:
         source = self.vault / "Old" / "Incident.md"
         source.write_text("source\n", encoding="utf-8")

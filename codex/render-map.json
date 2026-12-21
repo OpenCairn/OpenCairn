@@ -94,8 +94,8 @@
     "inbox-processor": {
       "source": ".claude/commands/inbox-processor.md",
       "render": "codex/skills/inbox-processor/SKILL.md",
-      "source_sha256": "e2804185a411d95a5880575db8c4cb450dcbca8124b7f7beb6587cde8b39353d",
-      "render_sha256": "ad54782422b513876d4210c6f6abf388cdff6e6ac3d28ef0426a7d1c623416d5"
+      "source_sha256": "b86f3acce0a5d53ab8c9cc43f07060c580687dc7dceff8aab5078696f2b257ac",
+      "render_sha256": "cf309d18cefca827ccb2cacda0431be4f6d24a1c67d8e84a561e18d3e9ed5523"
     },
     "landscape-scan": {
       "source": ".claude/commands/landscape-scan.md",
@@ -124,8 +124,8 @@
     "morning": {
       "source": ".claude/commands/morning.md",
       "render": "codex/skills/morning/SKILL.md",
-      "source_sha256": "1efcdfe01c110d3d5389b88b4b0176b3e2bf86a1858622a9d2ef33f4587c359e",
-      "render_sha256": "b474a2c5e5f81aa8a1575a9868154200e2f167f7476f5f9de185eae9074debd3"
+      "source_sha256": "a979f49952a5ed86f6ff06bbf5eb8d0601802312e2846edef063bcd96ccfb9a2",
+      "render_sha256": "12d6e4c1dd076a21ad042c8e7760c10b0db29203324b58a0dbb95d0811e5d0e7"
     },
     "ocr": {
       "source": ".claude/commands/ocr.md",
@@ -197,7 +197,7 @@
       "source": ".claude/commands/second-opinion.md",
       "render": "codex/skills/second-opinion/SKILL.md",
       "source_sha256": "ca939debcf68de043b73513cdc4da03f4667c80ca5700722bb40f03a8be2c13a",
-      "render_sha256": "3736691d9a7cb53e77e6d797651d11e2bff5f009518c6c3fc0fdc1854150a854"
+      "render_sha256": "b83ec63487bf068f911eaf64a7eb22dbe0f277b83cc2b748a104b4bbb7690bda"
     },
     "set-project-status": {
       "source": ".claude/commands/set-project-status.md",

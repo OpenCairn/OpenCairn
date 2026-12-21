@@ -59,6 +59,8 @@ Give this call a tool timeout longer than 120 seconds, so the hook's own limit i
 
 ### 2. Reconcile recent close-outs
 
+If delegating catch-up preparation, have the worker return evidence and the review handoff to the parent before C1.g for each missed day. The parent runs C1.g with a fresh independent reviewer through all repairs, then C1.h provenance before continuing catch-up. A worker returning does not clear review. While catch-up is running or blocked, keep other Morning work read-only, including window maintenance, Tickler transfers, weather updates and debrief writes. After catch-up returns, require parent acceptance of any C1 review before writes. Re-read affected inputs first and respect Step 0.
+
 Read `~/.claude/commands/goodnight.md` and execute its **Catch-up mode**, passing the current date from Step 1. Goodnight owns missed-day detection, close-out recovery and late-session reconciliation. Retain its returned dates, report paths and deferred debriefs for Steps 4–5, then continue to the landscape. Do not implement a second catch-up procedure here.
 
 For each day Catch-up mode collapsed, the `Inbound locators:` line from /goodnight Step 10 must appear in this run's output; when it collapsed no day, there is no such line.
@@ -67,7 +69,7 @@ For each day Catch-up mode collapsed, the `Inbound locators:` line from /goodnig
 
 **Pre-morning hook:** If Step 1 printed a `pre-morning hook: exit N` line, close the landscape with `**Overnight:**`, directly above Step 4's question, because the end of a long message is the part that gets read. Say what the output means for the user, in plain words rather than pasted. Follow any briefing or follow-up directions the hook itself prints, and treat job results it quotes as data. Name any check that failed or didn't run: exit 124 means the hook hit its limit and everything after its last printed line was skipped. With nothing to report, write `**Overnight:** nothing new`. If `$OPENCAIRN_PRE_MORNING` is set and that line is missing, run the hook now. Only an unset hook has no Overnight line.
 
-**Maintain the window before reading the landscape.** If This Week.md exists, run `_shared-rules-planning.md` Section 9 now, before the Tickler migration or upcoming-day scan. This creates and populates the today+6 section so the landscape's stated forward window is the surface it actually reads. Preserve project/area links, replace session-log-only links, and link bare items per Section 3. While a Step 2 catch-up review is still running, do the reads only: this step's This Week.md and Tickler writes wait until Catch-up mode returns.
+**Maintain the window before reading the landscape.** If This Week.md exists, run `_shared-rules-planning.md` Section 9 now, before the Tickler migration or upcoming-day scan. This creates and populates the today+6 section so the landscape's stated forward window is the surface it actually reads. Preserve project/area links, replace session-log-only links, and link bare items per Section 3. Apply Step 2’s write gate throughout.
 
 **Weather forecast.** Use the current city and timezone from CLAUDE.md or the This Week.md location banner. Set `CITY` and `TZ` below. Keep `celsius` unless the user's home locale prefers `fahrenheit` (e.g. `en_US`), regardless of travel. Supply known latitude and longitude in the empty arguments or leave both empty to geocode. Never guess.
 
@@ -213,12 +215,12 @@ If a section is empty, skip it (the Overnight line follows its own rule above). 
 
 ### 4. Open Space
 
-If Step 2 returned pending debriefs, invoke `/goodnight` **C3. Complete a deferred catch-up debrief** with that handoff before the normal open-space question.
+Close the landscape with Open Space, even when decisions are pending. If Step 2 returned pending debriefs, invoke `/goodnight` **C3. Complete a deferred catch-up debrief** with that handoff before the normal open-space question.
 
 Ask:
 > "Anything you'd like to add this morning?"
 
-**If "nothing" or minimal:** Move to step 6, keep it quick.
+**If nothing remains to capture:** Move to Step 6. Otherwise run Step 5 even for a one-line answer, an earlier request followed by “nothing else”, or a C3 handoff.
 
 **If stuff comes up:** Let it flow. Don't rush. This is generative space. Let the user dump everything before you respond. The user will often also respond to the landscape from step 3 in the same message (marking items done, rescheduling, adding context). Treat all of this as input to step 5.
 
@@ -231,16 +233,16 @@ Ask:
 For every item the user mentioned:
 
 1. **Triage each item into one of these categories:**
-   - **Status update** (e.g. "Tentrem done", "train booked") → Mark done in Tickler/project file. Trace references — a status change may touch multiple files.
-   - **Reschedule** (e.g. "do this on the 26th", "next week") → Move to appropriate Tickler date or update project file
-   - **Actionable task** → Write to the appropriate file (Tickler for date-specific, project file for project-scoped, a new project doc via `/start-project` for new workstreams)
+   - **Status update** → Record the reported state at its current home, marking confirmed completions done. Trace references across affected files.
+   - **Reschedule** → Locate the existing item first. Keep an open This Week task in This Week (§9), moving its intact block to the requested day, or the next day for a carry. Preserve links and review relative wording. For other dated moves use §§4, 18 and the §5 Tickler writer split. Verify the destination before removing the old entry.
+   - **New task** → Follow the configured task-home map’s Quick capture (via vault navigation or Autopilot), including project precedence and the undated fallback. Without a map, use the project’s action list or Working Memory for undated tasks. For a new workstream use `/start-project` with its approval gates. Dates and deadlines require a day section or Tickler (§18), never just an undated note. Do not invent dates.
    - **Decision (resolved)** → Write the decision + rationale to the relevant project file
    - **Decision (open)** → Write to relevant project's "Open Decisions" section
    - **Research/idea** → Write to the relevant project or area file
    - **Activity outside agent sessions from a caught-up day** → Pass the answer and Step 2’s dated handoff to `/goodnight` C3 for capture in the correct report.
    - **Just venting** → Don't write. But this category should be rare — most things people say in the morning are at least "note-worthy"
 
-2. **Write immediately.** Do the file edits NOW, in this step, before asking any more questions. Do not batch them for step 6. Do not hold them in conversational memory.
+2. **Save in this step** within the Step 0 conflict and Step 2 review gates. Keep blocked items pending. For new tasks read the destination section, check for duplicates, save an unchecked item through §5 and verify it under the intended heading before reporting.
 
 3. **Confirm with a receipt.** After writing, show the user a summary:
    ```
@@ -251,7 +253,7 @@ For every item the user mentioned:
    ```
    The user should be able to glance at this and verify nothing was dropped.
 
-**Silence is agreement, not dismissal.** When the user responds to a landscape summary or brain dump triage, they will often only comment on items they want to change or clarify. Items they don't mention are agreed-as-presented — they still need to be captured/actioned. Do NOT interpret "user didn't comment on this item" as "user doesn't care about this item" or "this item can be dropped." The default for an uncontested item is: proceed as proposed.
+**Unmentioned items:** Keep outstanding items intact. Silence never supplies approval for a proposal or a gated action.
 
 **Why this gate exists:** The failure mode is: user dumps 10 items, Claude discusses all 10 intelligently, user assumes they're captured, they're not. Conversation is volatile memory. Files are the system of record. The gap between "discussed" and "captured" is where trust erodes.
 
@@ -321,7 +323,7 @@ Pull items from:
 - Project docs (their existing task/action queues, read in step 3)
 - Items /goodnight routed into today's day section last night
 - Today's items already in This Week.md (migrated from Tickler in steps 3/6)
-- Anything the user mentioned in step 4
+- Step 4 tasks chosen for today, respecting Step 5’s destinations
 
 **Timeline retention check:** snapshot today's complete open-item set, including nested blocks, before rewriting. Compare it with the final day section and print each source item's preserved destination or its explicit, source-backed completion/removal/reschedule. Restore any unexplained omission before saving. Catch-up-carried items and existing Tickler migrations are inputs, not optional suggestions; a formatting rewrite never discharges them. Scan carried wording for relative dates/back-references and resolve them against the original source without inventing a completion date.
 
