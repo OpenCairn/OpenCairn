@@ -10,11 +10,13 @@ No arguments or an obsidian:// URI delegates to OBSIDIAN_DESKTOP, an executable
 launcher path, or obsidian-desktop on PATH. The launcher owns desktop flags.
 When a command finds no app (socket missing or refusing), the sender starts
 that launcher detached and waits until a `version` probe answers (the socket
-opens before commands register), like the official CLI's first-command launch. A refused permission never launches. Set
+opens before commands register), like the official CLI's first-command
+launch. A refused permission never launches. Set
 OBSIDIAN_CLI_NO_LAUNCH=1 to fail instead. OBSIDIAN_CLI_LAUNCH_TIMEOUT_SECONDS
 bounds the wait (default 60, max 120); a launch marker in the runtime
 directory stops repeated calls inside that window from launching again.
-OBSIDIAN_CLI_SOCKET_TIMEOUT_SECONDS bounds a complete call (default/max 30s).
+OBSIDIAN_CLI_SOCKET_TIMEOUT_SECONDS bounds a call once the app answers
+(default/max 30s); a launch adds its own wait.
 Raw response bytes are preserved. Empty/whitespace replies exit EX_TEMPFAIL (75)
 so read-only probes can retry them; command/connection errors exit 1. Mutating
 commands must still use the vault's locking wrapper and postchecks.
@@ -63,11 +65,14 @@ def launch_and_wait(path, runtime):
         recent = False
     if not recent:
         try:
-            marker.touch()
             subprocess.Popen([desktop], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
         except OSError as error:
             return None, f"Obsidian desktop launcher failed: {error}"
+        try:
+            marker.touch()
+        except OSError:
+            pass  # without the marker a retry may launch again; the app is single-instance
         print(f"Obsidian was not running; started it with {desktop}.", file=sys.stderr)
     # The socket opens before the app has registered its commands, so wait
     # until a core command answers before handing over the real one.
@@ -76,8 +81,8 @@ def launch_and_wait(path, runtime):
         time.sleep(0.5)
         try:
             reply = exchange(path, ["version"], 2)
-        except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
-            continue
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, TimeoutError):
+            continue  # still starting up
         except OSError as error:
             return None, f"Obsidian CLI connection failed after launch ({path}): {error}"
         if reply.strip() and not reply.lstrip().startswith(b"Error:"):

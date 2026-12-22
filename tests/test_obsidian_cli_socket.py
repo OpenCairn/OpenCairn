@@ -289,6 +289,8 @@ class SocketClientTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"OBSIDIAN_CLI_NO_LAUNCH=1", result.stderr)
         self.env.pop("OBSIDIAN_CLI_NO_LAUNCH")
+        # A display must be present, or a wrongly reached launch path would stop at the display check.
+        self.env["DISPLAY"] = self.env.get("DISPLAY") or ":fixture"
         path = self.runtime / ".obsidian-cli.sock"
         with socket.socket(socket.AF_UNIX) as refusing:
             refusing.bind(str(path)); refusing.listen()
@@ -312,6 +314,16 @@ class SocketClientTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"did not answer commands", result.stderr)
         self.assertFalse(count.exists())
+
+    def test_failed_launch_leaves_no_marker(self):
+        self.env.pop("OBSIDIAN_CLI_NO_LAUNCH")
+        self.env.update(OBSIDIAN_DESKTOP=str(self.root / "not-executable"),
+                        DISPLAY=self.env.get("DISPLAY") or ":fixture")
+        (self.root / "not-executable").write_text("")
+        result = self.run_client("version")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"launcher failed", result.stderr)
+        self.assertFalse((self.runtime / ".obsidian-cli-launch").exists())
 
     def test_missing_configured_launcher_fails_honestly(self):
         self.env["OBSIDIAN_DESKTOP"] = str(self.root / "absent-desktop")
