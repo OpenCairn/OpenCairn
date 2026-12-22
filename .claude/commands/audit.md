@@ -100,7 +100,7 @@ The brief must contain:
 
 Surface each reviewer's session handle in visible text — the Agent id, and the Codex session id and Gemini session rows (or agy conversation id) that `run` prints — because a Phase 4 panel re-audit resumes from them. Grok has no session handle: a re-audit replays it from the sources listed in `<run-dir>/packet.json`.
 
-**Integrity check (rules in `second-opinion.md` Phase 2A step 6).** After the panel returns and before Phase 3, run `panel-despatch.py status "<run-dir>"`: it lists every seat as returned, failed, running, missing or pending and re-hashes each target against the baseline. Restore a change a reviewer reports making from the baseline copy (never `git checkout -- <file>`, which also discards pre-existing working-tree edits), leave an unattributed change in place and surface its diff for the user, and compare any "proposes text that already exists" finding against the baseline copy, not the working tree.
+**Integrity check (rules in `second-opinion.md` Phase 2A step 6).** After the panel returns and before Phase 3, run `panel-despatch.py status "<run-dir>"`: it lists every seat as returned, failed, running, missing or pending and re-hashes each target against the baseline. Apply the Phase 2A step 6 restoration gates and compare any "proposes text that already exists" finding against the baseline copy, not the working tree.
 
 Work through these layers in order. Each layer can invalidate everything below it, so don't skip ahead.
 
