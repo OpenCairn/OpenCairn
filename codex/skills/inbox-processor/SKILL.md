@@ -25,7 +25,7 @@ This follows the GTD/PARA principle: **capture is fast and mindless, organisatio
    "$VAULT_PATH/.claude/scripts/check-archive-layout.sh" --enforce "$VAULT_PATH"
    ```
 
-   If error, abort. Read `~/.codex/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
+   If error, abort. Read `${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
 1. **Scan the inbox:**
    - List every entry in `{VAULT}/02 Inbox/` — files **and** subdirectories — with filename, size, date, and type

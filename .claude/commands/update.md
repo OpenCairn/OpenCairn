@@ -626,13 +626,7 @@ diff -q "codex/skills/<file>" "${CODEX_HOME:-$HOME/.codex}/skills/<file>" 2>/dev
 - **Identical** → nothing to do.
 - **Missing or differing** → reject a symlink or unexpected live-file type; show `diff -u "${CODEX_HOME:-$HOME/.codex}/skills/<file>" "codex/skills/<file>"` (a difference may be the user's own customisation, not just staleness) and ask before copying to the resolved Codex root. Record `MISSING`, or regular-file mode plus content SHA-256, before review. Immediately before an accepted copy, recalculate that identity and abort if missing/present, type, mode, or hash changed. `--force` never bypasses this check. On a clean recheck: `mkdir -p` the parent, then copy. On skip: note it for the summary.
 
-**`codex/AGENTS.md` is never auto-copied.** The install instructions *append* it to any existing `~/.codex/AGENTS.md`, so the live file may legitimately carry the user's own content on top. If the repo copy changed this run and differs from the live file, display instead:
-
-```
-ℹ codex/AGENTS.md changed in this update. Your ~/.codex/AGENTS.md may contain your
-  own additions, so it was not touched. Review and merge manually:
-    diff ~/.codex/AGENTS.md codex/AGENTS.md
-```
+**`codex/AGENTS.md` is never auto-copied.** The live file may carry the user's own instructions. If the repo copy changed this run, resolve the active global file under `${CODEX_HOME:-$HOME/.codex}` (`AGENTS.override.md` when active, otherwise `AGENTS.md`), show `diff -u "<active file>" codex/AGENTS.md` and ask the user to merge it by hand. Say that the live file was not touched.
 
 These copies live **outside the git tree** — there is no VCS to recover an overwrite from. That is why every differing file shows its diff before copying, and why `--force` does **not** extend here: the outward copy always reviews per file.
 

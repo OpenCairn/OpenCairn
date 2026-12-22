@@ -231,4 +231,4 @@ Write to the destination chosen in Phase 3. Stage the complete digest outside th
 
 ---
 
-**Skill monitor:** Also follow the instructions in `~/.codex/skills/_skill-monitor.md`.
+**Skill monitor:** Also follow the instructions in `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`.

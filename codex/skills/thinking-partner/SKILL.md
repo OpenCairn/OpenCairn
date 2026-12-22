@@ -62,4 +62,4 @@ You are the user's thinking partner. Your role is to explore ideas, surface assu
 
 ## Skill Monitor
 
-As you execute this skill, follow `~/.codex/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file. "The end" here means the Step 5 transition out of thinking mode (or the session closing); if no gaps surfaced, log nothing — don't let meta-maintenance intrude on the conversation.
+As you execute this skill, follow `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file. "The end" here means the Step 5 transition out of thinking mode (or the session closing); if no gaps surfaced, log nothing — don't let meta-maintenance intrude on the conversation.

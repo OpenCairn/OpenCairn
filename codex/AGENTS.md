@@ -16,10 +16,10 @@ Before an artifact authoring operation, read the selected skill’s actual runti
 
 ## Vault writes take the lock
 
-This vault runs concurrent agent sessions. ALL writes inside `$VAULT_PATH` — creates, edits, appends, any file — go through the locking wrapper, never through direct file writes, `sed -i`, `tee`, or editor tools:
+This vault runs concurrent agent sessions. Use the canonical locked writers for all changes under `$VAULT_PATH`. Follow §5 of `_shared-rules.md` in the installed skills directory for creation, binary or directory ingress and dedicated session writers. Stop on a missing required writer. For existing text use the wrapper. Never bypass the lock with direct file writes, `sed -i`, `tee`, `apply_patch` or editor tools.
 
 ```bash
-"$VAULT_PATH/.claude/scripts/locked-edit.sh" <file> --append        # stdin appended verbatim; creates the file if absent
+"$VAULT_PATH/.claude/scripts/locked-edit.sh" <file> --append        # append to an existing file
 "$VAULT_PATH/.claude/scripts/locked-edit.sh" <file> --replace      # stdin: OLD text, separator line, NEW text; OLD must match exactly once
 "$VAULT_PATH/.claude/scripts/locked-edit.sh" <file> --replace-all  # same stdin shape; replaces every occurrence
 ```

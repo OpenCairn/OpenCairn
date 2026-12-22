@@ -46,7 +46,7 @@ Once the why is clear, run the quiz conversationally. Up to 2 batches, ≤4 ques
 
 - **Comparative verdicts need fresh research.** Search the current market — models refresh, prices move, last year's "best X" is stale. Never recommend from memory alone.
 - Check availability and pricing in the user's region (locale from AGENTS.md or ask).
-- **Retailer pages scrape unreliably; treat the result as provisional.** Listings are script-rendered, bot-gated and region-switched. Fetch in the order `~/.codex/skills/_shared-rules-content.md` §26 gives, with search-result snippets as the last resort (they lag the page). A rung hits only if its text carries that offer's price and stock; an empty shell, another region's storefront or an interstitial is not a hit, so move down. Stop at the first hit.
+- **Retailer pages scrape unreliably; treat the result as provisional.** Listings are script-rendered, bot-gated and region-switched. Fetch in the order `${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules-content.md` §26 gives, with search-result snippets as the last resort (they lag the page). A rung hits only if its text carries that offer's price and stock; an empty shell, another region's storefront or an interstitial is not a hit, so move down. Stop at the first hit.
 - **Confirm before "ruled out".** A scraped figure rules a candidate out on budget, stock or regional availability only once the fetched page confirms both: (a) the figure is the listing's main offer — the seller line and the variant are on the page (not a third-party seller, another variant or a bundle); (b) the page is the user's region — currency, domain and ship-to are on the page. A search snippet confirms neither. If either cannot be confirmed, keep the candidate in as unconfirmed, or ask the user to open the listing. This applies even where budget or availability is a hard requirement; only spec-based rule-outs are exempt.
 - **Verify decision-bearing claims against primary sources** — manufacturer spec sheets and measured/tested reviews, not aggregator listicles or marketing copy. Note where a load-bearing claim is marketing-only. Judge an appearance or form-factor requirement (looks like X, size, finish, profile) from the listing's or manufacturer's product images viewed this run, not from spec text; if the images can't be viewed, mark that call `[unverified]` in the table.
 - **Check whether a hard requirement is a platform behaviour, not a product differentiator.** Some stated requirements are governed by the user's phone/OS/ecosystem rather than the product itself. Verify the mechanism before filtering candidates on it — if it's platform-level, say so and stop using it as a filter.
@@ -67,7 +67,7 @@ Once the why is clear, run the quiz conversationally. Up to 2 batches, ≤4 ques
   "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/resolve-vault.sh"
   ```
 
-  If it errors, or `VAULT_PATH` is unset, or `_shared-rules.md` isn't at `~/.codex/skills/_shared-rules.md`, skip the tickler offer silently — don't abort the run and don't ask (this overrides `_shared-rules.md` §1's abort, since the offer is optional). On success, read `_shared-rules.md` from there and substitute the resolved path for `{VAULT}`. The Tickler is a shared planning file — write via the `_shared-rules.md` §5 locking mechanism, never a raw edit.
+  If it errors, or `VAULT_PATH` is unset, or `_shared-rules.md` isn't at `${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules.md`, skip the tickler offer silently — don't abort the run and don't ask (this overrides `_shared-rules.md` §1's abort, since the offer is optional). On success, read `_shared-rules.md` from there and substitute the resolved path for `{VAULT}`. The Tickler is a shared planning file — write via the `_shared-rules.md` §5 locking mechanism, never a raw edit.
 - If no candidate clears the bar: name which constraint failed and ask which to relax — budget → nice-to-haves → hard requirements last.
 
 ## 5. Handoff
@@ -78,4 +78,4 @@ Once the why is clear, run the quiz conversationally. Up to 2 batches, ≤4 ques
 
 ## Skill Monitor
 
-As you execute this skill, follow `~/.codex/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.
+As you execute this skill, follow `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.

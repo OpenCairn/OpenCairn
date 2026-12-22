@@ -90,4 +90,4 @@ If no `[CS]` tags are found, say so clearly — the user may not have adopted th
 
 ## Skill Monitor
 
-As you execute this skill, follow `~/.codex/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.
+As you execute this skill, follow `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.

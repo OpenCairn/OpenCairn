@@ -49,7 +49,7 @@ Use the canonical updater stored in the OpenCairn checkout. This Codex skill is 
    - for the live `${CODEX_HOME:-$HOME/.codex}/skills/` copy, diff every accepted counterpart and ask before overwriting a differing file, even under `--force`;
    - reject symlinks/unexpected types and recheck live-copy missing/type/mode/hash preimages immediately before copying;
    - copy into the live root only after the canonical install-source gate passes (exit 27 on any uncommitted or untracked change under `codex/`, with no flag bypass), then record the canonical install manifest;
-   - preserve local-only skills and never copy `codex/AGENTS.md` over `~/.codex/AGENTS.md`;
+   - preserve local-only skills and never copy `codex/AGENTS.md` over either live instruction file under `${CODEX_HOME:-$HOME/.codex}`;
    - report repository and live-install results separately.
 
 5. A running `$update` may update its own `SKILL.md`; finish using the procedure already loaded for this turn, then require a fresh Codex session.

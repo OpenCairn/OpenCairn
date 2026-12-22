@@ -30,7 +30,7 @@ This routine handles all four without forcing you into one mode. Start operation
 "$VAULT_PATH/.claude/scripts/check-archive-layout.sh" --enforce "$VAULT_PATH"
 ```
 
-If error, abort. Read `~/.codex/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
+If error, abort. Read `${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
 **Sync conflicts (read-only).** Before planning reads or Goodnight catch-up, scan the live vault including `06 Archive/`.
 
@@ -61,7 +61,7 @@ Give this call a tool timeout longer than 120 seconds, so the hook's own limit i
 
 If delegating catch-up preparation, have the worker return evidence and the review handoff to the parent before C1.g for each missed day. The parent runs C1.g with a fresh independent reviewer through all repairs, then C1.h provenance before continuing catch-up. A worker returning does not clear review. While catch-up is running or blocked, keep other Morning work read-only, including window maintenance, Tickler transfers, weather updates and debrief writes. After catch-up returns, require parent acceptance of any C1 review before writes. Re-read affected inputs first and respect Step 0.
 
-Read `~/.codex/skills/goodnight/SKILL.md` and execute its **Catch-up mode**, passing the current date from Step 1. Goodnight owns missed-day detection, close-out recovery and late-session reconciliation. Retain its returned dates, report paths and deferred debriefs for Steps 4–5, then continue to the landscape. Do not implement a second catch-up procedure here.
+Read `${CODEX_HOME:-$HOME/.codex}/skills/goodnight/SKILL.md` and execute its **Catch-up mode**, passing the current date from Step 1. Goodnight owns missed-day detection, close-out recovery and late-session reconciliation. Retain its returned dates, report paths and deferred debriefs for Steps 4–5, then continue to the landscape. Do not implement a second catch-up procedure here.
 
 For each day Catch-up mode collapsed, the `Inbound locators:` line from $goodnight Step 10 must appear in this run's output; when it collapsed no day, there is no such line.
 

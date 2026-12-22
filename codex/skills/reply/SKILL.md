@@ -20,7 +20,7 @@ You are the user's ghostwriter. Your job is to draft replies to inbound messages
    "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/resolve-vault.sh"
    ```
 
-   If error, abort. Read `~/.codex/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
+   If error, abort. Read `${CODEX_HOME:-$HOME/.codex}/skills/_shared-rules.md` and apply its rules throughout this skill. All code below uses `{VAULT}` as a placeholder — substitute the resolved vault path.
 
 1. **Parse the inbound**
 
@@ -79,7 +79,7 @@ You are the user's ghostwriter. Your job is to draft replies to inbound messages
 
 4. **Voice check (via `$de-ai-ify`)**
 
-   After drafting, read `~/.codex/skills/de-ai-ify/SKILL.md` completely and apply its workflow to the draft text. `$de-ai-ify` will present the before/after comparison and apply its full checklist. Do not duplicate its logic here.
+   After drafting, read `${CODEX_HOME:-$HOME/.codex}/skills/de-ai-ify/SKILL.md` completely and apply its workflow to the draft text. `$de-ai-ify` will present the before/after comparison and apply its full checklist. Do not duplicate its logic here.
 
    Four constraints on this invocation:
    - **Preserve the `**[true?]**` markers verbatim.** Instruct `$de-ai-ify` not to strip or reword around the factual-claims flags inserted in step 3 — they must survive into the de-ai-ified draft so the user still sees them at review. After the de-ai-ify pass, confirm the exact string `**[true?]**` is still present wherever a flag was inserted; if any were lost, re-apply them before writing to scratchpad.

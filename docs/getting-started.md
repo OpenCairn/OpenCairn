@@ -95,7 +95,7 @@ cp -Ri codex/skills/. "$OPENCAIRN_CODEX_ROOT/skills/"
 
 The copy prompts before replacing existing files. If you have customised an existing skill, decline its overwrite and compare the copies before merging it. Keep the shared rules and their supplements together.
 
-Next, install the generic vault instructions from [`codex/AGENTS.md`](../codex/AGENTS.md): copy that file to `${CODEX_HOME:-$HOME/.codex}/AGENTS.md` if no instruction file exists there. Otherwise, merge its vault-location and locking sections into your existing instructions. If you use `AGENTS.override.md`, merge into that active file instead; it takes precedence over `AGENTS.md`. See the [OpenAI instruction-loading guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
+Next, install the generic vault instructions from [`codex/AGENTS.md`](../codex/AGENTS.md): copy that file to `${CODEX_HOME:-$HOME/.codex}/AGENTS.md` if no instruction file exists there. Otherwise, merge its vault-location, artifact-prerequisite and locking sections into your existing instructions. If you use `AGENTS.override.md`, merge into that active file instead; it takes precedence over `AGENTS.md`. See the [OpenAI instruction-loading guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
 
 **Personalisation is manual.** There is no `$setup` or `$setup-hooks` skill. Add your preferences and a topic-to-context-file list to your active `AGENTS.md` (or override), using the root [`CLAUDE.md`](../CLAUDE.md) as an outline. Point it to the context hubs you use under `07 System/`, and use `$name` for Codex skill invocations.
 

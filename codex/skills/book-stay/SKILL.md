@@ -19,7 +19,7 @@ Pipeline for choosing and booking a hotel for a trip leg. **One pipeline run and
 if [ -z "${VAULT_PATH:-}" ]; then echo NO_VAULT; else "$VAULT_PATH/.claude/scripts/resolve-vault.sh"; fi
 ```
 
-If the output is the literal `NO_VAULT`, no vault is configured — don't abort; run in no-vault mode per the Prerequisites note. Any other error is a vault install with a broken path: abort (no silent fallback — `_shared-rules.md` §1). Read `_shared-rules.md` from `~/.codex/skills/` and apply its rules throughout — §5 (locked edits) governs every shared-planning-file write below. All paths use `{VAULT}` as a placeholder — substitute the resolved vault path.
+If the output is the literal `NO_VAULT`, no vault is configured — don't abort; run in no-vault mode per the Prerequisites note. Any other error is a vault install with a broken path: abort (no silent fallback — `_shared-rules.md` §1). Read `_shared-rules.md` from `${CODEX_HOME:-$HOME/.codex}/skills/` and apply its rules throughout — §5 (locked edits) governs every shared-planning-file write below. All paths use `{VAULT}` as a placeholder — substitute the resolved vault path.
 
 ## Inputs
 
@@ -186,4 +186,4 @@ User pastes confirmation # back; agent captures it.
 
 ## Skill Monitor
 
-As you execute this skill, follow `~/.codex/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.
+As you execute this skill, follow `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.

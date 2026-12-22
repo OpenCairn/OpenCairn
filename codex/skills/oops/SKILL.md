@@ -44,7 +44,7 @@ The goal isn't blame or shame - it's systematic improvement. Every logged mistak
 
 ### Phase 2: Check for Rule Collision
 
-3. **Before writing the lesson, check whether an existing rule should have prevented this mistake.** Search every instruction surface that governed the failed turn: the active `~/.codex/AGENTS.md`, each applicable project/repository `AGENTS.md` from the working directory upward, any loaded context files, and the selected skills' `SKILL.md` files. Use `rg` for key nouns from the mistake; do not rely on what remains salient in the conversation. Codex has no Claude-style per-project auto-memory directory, so do not invent or search one unless the running installation explicitly documents one.
+3. **Before writing the lesson, check whether an existing rule should have prevented this mistake.** Search every instruction surface that governed the failed turn: the active global file (`${CODEX_HOME:-$HOME/.codex}/AGENTS.override.md` when active, otherwise `AGENTS.md` at that root), each applicable project/repository instruction file (including active overrides) from the working directory upward, any loaded context files, and the selected skills' `SKILL.md` files. Use `rg` for key nouns from the mistake; do not rely on what remains salient in the conversation. Codex has no Claude-style per-project auto-memory directory, so do not invent or search one unless the running installation explicitly documents one.
 
    **If a matching rule exists**, the lesson isn't "follow the rule" — the rule already failed to fire. Diagnose why:
    - **Was the rule in context?** (Was the applicable `AGENTS.md`, skill, or relevant context file loaded when the mistake happened?)
@@ -178,4 +178,4 @@ This command should trigger when the user says:
 
 ## Skill Monitor
 
-As you execute this skill, follow `~/.codex/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.
+As you execute this skill, follow `${CODEX_HOME:-$HOME/.codex}/skills/_skill-monitor.md`: watch for gaps, and log observations at the end per that file.
