@@ -286,8 +286,8 @@
     "_shared-rules-content": {
       "source": ".claude/commands/_shared-rules-content.md",
       "render": "codex/skills/_shared-rules-content.md",
-      "source_sha256": "96f0a11919aa9767a0b0e1d8b12a8b195282e7f2feb44694ee9779f493786a01",
-      "render_sha256": "be0c0aa168d0f4a8747c4f3e0a19057542f8ec17c5fdb7db46e442870f4907ea"
+      "source_sha256": "038c47c0801c608a95851c9c30061a99180989cd63eed3c9d3a030ff7062b1c4",
+      "render_sha256": "b007602f4d7fb414f52d99b6e7581c7dfcd569fa44dd4da23d782d10a2444750"
     },
     "_closeout": {
       "source": ".claude/commands/_closeout.md",
