@@ -35,6 +35,19 @@ class Memory(unittest.TestCase):
         self.check(self.link + "é"*120, 0)
         self.assertIn("121-character hook", self.check(self.link + "é"*121, 1))
 
+    def test_rank_only_when_budget_binds_and_hooks_fit(self):
+        text = ("- [A](note%20(a).md) — short\n"
+                "- [Long title](note%20(a).md) — ok\n"
+                "- [B](note%20(a).md) — much longer hook\n")
+        self.check(text, 0)
+        err = self.check(text, 1, "--max-bytes", "50")
+        self.assertIn("title + hook characters: L3=17, L2=12, L1=6", err)
+        self.assertNotIn("title + hook", self.check(text + self.link + "x"*121, 1, "--max-bytes", "50"))
+        self.assertNotIn("title + hook", self.check("x\n"*150, 1))
+        self.assertIn("L3=17", self.check(text + "\n"*150, 1))
+        tagged = "- [x] [短](note%20(a).md) — ok\n"
+        self.assertIn("L1=3", self.check(tagged, 1, "--max-bytes", "10"))
+
     def test_graph(self):
         err = self.check("~~~\n" + self.link + "\n~~~\n- [bad](other.md)", 1)
         self.assertIn("ORPHAN note (a).md", err)

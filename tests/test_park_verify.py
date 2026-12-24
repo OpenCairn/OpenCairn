@@ -1403,6 +1403,26 @@ class SearchReceiptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.searches(result), expected)
 
+    def test_final_receipt_must_cover_each_successful_initial_scope(self) -> None:
+        def capture(name, phase, scope, status=1):
+            record = search_receipt(self.receipts, name, "alpha", phase, status)
+            empty = hashlib.sha256(b"").hexdigest()
+            metadata = (f"scope_sha256: {hashlib.sha256(scope).hexdigest()}\n"
+                        f"stdout_sha256: {empty}\nstderr_sha256: {empty}\nrecords: 0\n")
+            record.write_text(record.read_text().replace("needle: ", metadata + "needle: "))
+
+        capture("initial", "initial", b"whole")
+        capture("retry", "initial", b"failed attempt", 2)
+        capture("final", "final", b"subset")
+        search_receipt(self.receipts, "legacy", "alpha", "final", 1)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("scope", self.searches(result)[0])
+        capture("corrected", "final", b"whole")
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.searches(result), ["PASS searches: 1 searched needle(s) each have a final receipt"])
+
     def test_extended_no_hit_and_duplicate_metadata(self) -> None:
         record = search_receipt(self.receipts / "nested", "final", "alpha", "final", 1)
         empty = hashlib.sha256(b"").hexdigest()

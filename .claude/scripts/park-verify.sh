@@ -82,8 +82,9 @@
 #               "INFO backfill: row annotated (deleted|remote) not compared: <path>"
 #   searches    only with --search-receipts: the LIVE SEARCH block writes a
 #               "<RAW_OUT>.receipt" beside each raw output. This presence check
-#               reads phase, match_mode, exit_status and needle. Step 8 uses
-#               park-search-compare.py for content. Every (needle, match mode)
+#               also requires each successful initial scope digest in a usable final.
+#               Step 8 uses park-search-compare.py for content.
+#               Every (needle, match mode)
 #               recorded under the given directories needs a receipt with
 #               phase "final", exit status 0 or 1 and its raw output still
 #               present. A needle searched before the final pass and not
@@ -1316,6 +1317,7 @@ def parse_header(head):
     return fields if fields.keys() in (LEGACY, EXTENDED) else None
 
 needles, problems = {}, []
+initial, final = set(), set()
 for arg in sys.argv[1:]:
     root = Path(arg)
     if not root.is_dir():
@@ -1334,12 +1336,26 @@ for arg in sys.argv[1:]:
             continue
         usable = (fields["phase"] == "final" and fields["exit_status"] in ("0", "1")
                   and Path(str(path)[:-len(SUFFIX)]).is_file())
-        entry = needles.setdefault((needle.casefold(), fields["match_mode"]), [needle, False])
+        key = (needle.casefold(), fields["match_mode"])
+        entry = needles.setdefault(key, [needle, False])
+        if "scope_sha256" in fields:
+            scope = fields["scope_sha256"]
+            if not re.fullmatch(r"[0-9a-f]{64}", scope):
+                problems.append("malformed search scope: " + str(path))
+            elif usable:
+                final.add((key, scope))
+            elif fields["phase"] == "initial" and fields["exit_status"] in ("0", "1"):
+                initial.add((key, scope))
         entry[1] = entry[1] or usable
 lines = ["FAIL searches: " + problem for problem in problems]
 lines += ["FAIL searches: no final receipt with exit status 0 or 1 for needle %s [%s]"
           % (json.dumps(needle, ensure_ascii=False), mode)
           for (_, mode), (needle, usable) in sorted(needles.items()) if not usable]
+for key, scope in sorted(initial - final):
+    needle, usable = needles[key]
+    if usable:
+        lines.append("FAIL searches: no usable final with scope %s for needle %s [%s]"
+                     % (scope, json.dumps(needle, ensure_ascii=False), key[1]))
 if not lines:
     lines = ["PASS searches: %d searched needle(s) each have a final receipt" % len(needles)]
 sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "backslashreplace"))' "${SEARCH_DIRS[@]}"); then
