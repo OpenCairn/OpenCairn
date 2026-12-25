@@ -40,6 +40,17 @@ The two trees are deliberately asymmetric: `.claude/` is a **live load path** â€
 3. Judge from the transcript and the files written, not the agent's summary: which files it opened, which commands it ran, where it stopped. When the result is a judgement call, have a reviewer from a different model family compare the outputs without knowing which is new.
 4. Record the prompts, both transcript paths and the observation that differed. If old and new behave the same, the change has no observed effect yet; say so in the commit message instead of claiming one.
 
+### Run the tests
+
+Run the suite in parallel; `uv` supplies the packages without installing them:
+
+```bash
+PYTHONPATH=. uv run --no-project --with "pytest>=9,<10" --with "pytest-xdist>=3.8,<4" \
+  --with "numpy==2.3.5" --with beautifulsoup4 --with lxml python -m pytest tests -q -n 8
+```
+
+Lower `-n` on a busy machine. Transcript-extraction tests are skipped without `pandoc` and `rg`.
+
 ### Personal-Only Commands
 
 Some commands are personal and not part of the template (e.g. `ralph.md`, `sync-template.md`). These live only in `~/.claude/commands/` and `/sync-template` skips them.

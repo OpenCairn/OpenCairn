@@ -30,14 +30,14 @@ jobs:
       - name: Install repository test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ripgrep
-          python -m pip install "pytest>=9,<10" "numpy==2.3.5"
+          sudo apt-get install --yes pandoc ripgrep
+          python -m pip install "pytest>=9,<10" "pytest-xdist>=3.8,<4" "numpy==2.3.5" beautifulsoup4 lxml
 
       - name: Check script permissions in the Git index
         run: python .github/scripts/check_script_modes.py
 
       - name: Run repository tests
-        run: PYTHONPATH=. python -m pytest tests -q
+        run: PYTHONPATH=. python -m pytest tests -q -n auto
 
       - name: Validate acknowledged renderings
         run: python .github/scripts/validate_codex_renderings.py --check
