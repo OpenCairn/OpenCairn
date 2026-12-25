@@ -28,6 +28,11 @@ shift 2
 git -C "$VAULT" rev-parse --git-dir >/dev/null 2>&1 || { echo "ROUTED-THEN-RESURRECTED: unavailable (vault is not a git repository)"; exit 2; }
 files=("$@"); [ ${#files[@]} -eq 0 ] && files=("01 Now/This Week.md")
 echo "window: $since .. $until"
+for f in "${files[@]}"; do
+  git -C "$VAULT" cat-file -e "HEAD:./$f" 2>/dev/null ||
+    [ -n "$(git -C "$VAULT" log --since="$since" --until="$until" --format=%h -- "$f")" ] ||
+    { echo "ROUTED-THEN-RESURRECTED: unavailable (no such planning file in the vault's history: $f)"; exit 2; }
+done
 total=0
 for f in "${files[@]}"; do
   cands=$(git -C "$VAULT" log --reverse --since="$since" --until="$until" -p --format='@@COMMIT %h %ad' --date=format-local:'%m-%d_%H:%M' -- "$f" |
@@ -43,7 +48,7 @@ for f in "${files[@]}"; do
     # same-commit addition in a non-planning, non-archive file = routing move to a topic home
     # (planning-folder carry flow and archived day reports are the designed flow, so excluded)
     dest=$(git -C "$VAULT" show --format= --unified=0 "$ca" -- . ":(exclude)$f" ":(exclude)01 Now" ":(exclude)06 Archive" ":(exclude,glob)**/*Conflicted copy*" 2>/dev/null |
-           awk -v k="$key" '/^\+\+\+ /{file=substr($0,7); sub(/\t$/,"",file); next} /^\+/ && index($0,k){print file; exit}')
+           KEY="$key" awk 'BEGIN{k=ENVIRON["KEY"]} /^\+\+\+ /{file=substr($0,7); sub(/\t$/,"",file); next} /^\+/ && index($0,k){print file; exit}')
     if [ -n "$dest" ]; then
       echo "HIT $f | routed $ta ($ca) -> $dest | re-added $tb ($cb) | ${key:0:120}"
       total=$((total+1))

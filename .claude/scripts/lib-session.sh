@@ -29,6 +29,37 @@ _session_id() {
     printf '%s' "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 }
 
+# Print a log with every line inside a fenced code block blanked, so a quoted
+# heading is not taken for a real one and line numbers still match the file.
+# A fence closes only on its own marker, at least as long, with nothing after it.
+# When a fence is left open (at the end, or where another opens inside it) the
+# file is printed as it is: hiding real headings would let a section replacement
+# run on into the next session.
+_mask_fences() {
+    awk '
+        { line[NR] = $0; sub(/\r$/, "") }
+        /^ ? ? ?(```|~~~)/ {
+            sub(/^ */, "")
+            match($0, /^`+|^~+/)
+            run = substr($0, 1, RLENGTH)
+            info = substr($0, RLENGTH + 1)
+            opener = (run ~ /^~/ || info !~ /`/)
+            if (!fence) {
+                if (opener) fence = run
+            } else if (index(run, fence) == 1) {
+                if (info ~ /^[ \t]*$/) fence = ""
+                else if (opener) leaked = 1
+            }
+            next
+        }
+        fence { hidden[NR] = 1 }
+        END {
+            if (fence) leaked = 1
+            for (i = 1; i <= NR; i++) print (hidden[i] && !leaked) ? "" : line[i]
+        }
+    ' "$1"
+}
+
 # Writer identity is separate from the ledger's parent session. Explicit
 # metadata wins; otherwise Codex supplies the actual writer thread id. Claude
 # shell calls without agent metadata remain unknown, never inferred as main.

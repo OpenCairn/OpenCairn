@@ -234,6 +234,53 @@ class BackfillBodyTests(unittest.TestCase):
             '- Z.md - original\n- None.md - changed\n- Nonesuch Notes.md - changed\n'))
         self.assertTrue(result.stdout.endswith('2 added, 0 skipped\n'), result.stdout)
 
+    def test_row_whose_filename_begins_with_none_is_not_a_placeholder(self):
+        for row in ('- Nonessential spending.md - updated', '- None.md - updated'):
+            with self.subTest(row=row):
+                before = '## Session 1 - Fixture\n### Files Updated\n' + row + '\n\n### Notes\nKeep\n'
+                result, after = self.run_helper(before, '- A.md - new\n')
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(after, before.replace(row + '\n', row + '\n- A.md - new\n'))
+        for placeholder in ('None', '- None.', '- None (nothing yet)', 'None\u2014nothing yet'):
+            with self.subTest(placeholder=placeholder):
+                before = '## Session 1 - Fixture\n### Files Updated\n' + placeholder + '\n\n### Notes\nKeep\n'
+                result, after = self.run_helper(before, '- A.md - new\n')
+                self.assertEqual(after, before.replace(placeholder, '- A.md - new'))
+
+    def test_only_the_exact_vault_root_is_stripped_when_comparing_paths(self):
+        vault = self.root / 'Vault'
+        self.env['VAULT_PATH'] = str(vault)
+        before = '## Session 1 - Fixture\n### Files Updated\n- README.md - original\n\n### Notes\nKeep\n'
+        for other in (str(self.root / 'repos/Vault/README.md'), '04 Areas/Vault/README.md',
+                      '~/repos/Vault/README.md'):
+            with self.subTest(other=other):
+                result, after = self.run_helper(before, '- ' + other + ' - edited\n')
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn('- ' + other + ' - edited\n', after)
+        for same in (str(vault / 'README.md'), '~/Vault/README.md'):
+            with self.subTest(same=same):
+                self.assert_skipped(before, '- ' + same + ' - edited\n', same)
+
+    def test_crlf_paths_only_row_is_deduplicated(self):
+        for section in ('Files Updated', 'Files Created'):
+            with self.subTest(section=section):
+                before = ('## Session 1 - Fixture\n### ' + section + '\n- A.md\n\n'
+                          '### Pickup Context\nKeep\n')
+                result, after = self.run_crlf(before, '- A.md\n')
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertEqual(after, before)
+
+    def test_rows_inserted_into_a_crlf_log_end_in_crlf(self):
+        for body in ('### Files Updated\n- B.md - x\n\n', '### Files Updated\nNone\n\n', ''):
+            with self.subTest(body=body):
+                before = '## Session 1 - Fixture\n' + body + '### Pickup Context\nKeep\n'
+                result, _ = self.run_crlf(before, '- C.md\n- D.md\n')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                raw = self.log.read_bytes()
+                self.assertIn(b'- C.md\r\n- D.md\r\n', raw)
+                self.assertEqual(raw.count(b'\n'), raw.count(b'\r\n'), raw)
+                self.assertNotIn(b'\r\r', raw)
+
     def test_missing_session_fails_without_mutation(self):
         before = '## Session 1 - Fixture\n### Files Updated\nNone\n'
         result, after = self.run_helper(before, '- A.md\n', '999')

@@ -1295,6 +1295,29 @@ class TouchedContentTests(unittest.TestCase):
         self.assertIn("FAIL separator: ", result.stdout + result.stderr)
         self.assertNotIn("existence-only (remote mount", result.stdout)
 
+    def test_each_path_and_the_vault_root_are_probed_once(self) -> None:
+        # Every later check (separator, lint, closure) reuses the first answer.
+        local = "04 Areas/notes.md"
+        touch(self.vault, local)
+        env = self.fake_mount_tools("cifs", str(self.vault / "none"), "42", "42")
+        calls = self.base / "stat-calls"
+        fake = self.base / "bin/stat"
+        fake.write_text(fake.read_text(encoding="utf-8").replace(
+            "#!/bin/sh\n", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + str(calls) + "'\n", 1), encoding="utf-8")
+        self.assert_pass(self.run_rows(local, env=env, updated=[local + " - edited"]))
+        lines = calls.read_text(encoding="utf-8").splitlines()
+        for path in (self.vault / local, self.vault):
+            for flag in ("%T", "%d"):
+                probes = [l for l in lines if flag in l and l.endswith(" " + str(path))]
+                self.assertEqual(len(probes), 1, (flag, str(path), lines))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "requires a non-root user")
+    def test_unreadable_touched_file_does_not_end_the_run(self) -> None:
+        touch(self.vault, "docs/locked.txt")
+        (self.vault / "docs/locked.txt").chmod(0)
+        result = self.run_rows("docs/locked.txt", updated=["docs/locked.txt - edited"])
+        self.assertIn("RESULT: ", result.stdout, result.stderr)
+
     def test_vault_root_exemption_compares_mount_identity_not_type(self) -> None:
         # A vault on a network share with a separately mounted share of the same
         # type beneath it: the subtree is not the vault's own filesystem.

@@ -120,17 +120,15 @@ if [ "$AUTO_NUMBER" = "true" ]; then
         # leave non-monotonic numbering. `## Session N` lines inside fenced code
         # blocks (``` or ~~~) are body content, not real headings — skip them
         # (F6) so a quoted heading can't inflate the next number.
-        LAST_NUM=$(awk '
-            /^```/  { fence = !fence; next }
-            /^~~~/  { fence = !fence; next }
-            !fence && /^## Session [0-9]+/ {
+        LAST_NUM=$(_mask_fences "$SESSION_FILE" | awk '
+            /^## Session [0-9]+/ {
                 if (match($0, /[0-9]+/)) {
                     n = substr($0, RSTART, RLENGTH) + 0
                     if (n > max) max = n
                 }
             }
             END { print max + 0 }
-        ' "$SESSION_FILE")
+        ')
         ASSIGNED_NUM=$((LAST_NUM + 1))
     fi
     HEADING="## Session $ASSIGNED_NUM - $TOPIC ($TIME_STR)"

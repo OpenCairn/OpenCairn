@@ -265,6 +265,17 @@ class VaultInventoryTests(unittest.TestCase):
         self.assertIn("window-control", default.stdout, "receipt must be inside the default window")
         self.assertNotIn(str(candidate), default.stdout)
 
+    def test_repo_path_with_sed_metacharacters_is_printed_literally(self) -> None:
+        for name in ("R&D", "a|b", "back\\new"):
+            with self.subTest(name=name):
+                repo = self.root / name
+                repo.mkdir()
+                subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.env)
+                (repo / "untracked.txt").write_text("fixture\n")
+                result = self.run_args("-m", "5", str(repo))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"[repo]\t{repo}\t?? untracked.txt\n", result.stdout)
+
     def test_double_dash_preserves_option_shaped_repo_names(self) -> None:
         result = self.run_args("--", "-m", "5", "--root", "other")
         self.assertEqual(result.returncode, 0, result.stderr)

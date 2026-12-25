@@ -196,6 +196,94 @@ class SessionHelperBoundaryTests(unittest.TestCase):
         self.assert_ok(renamed)
         self.assertTrue(source.read_text().startswith("## Session 1 - Renamed\n"))
 
+    def test_auto_number_survives_a_fence_that_quotes_the_other_marker(self):
+        for quoted in ("~~~\n```\n~~~", "````md\n```\n## Session 9 - Quoted\n````",
+                       "```md\n~~~\n## Session 9 - Quoted\n```"):
+            with self.subTest(quoted=quoted):
+                self.log.unlink(missing_ok=True)
+                for expected in range(1, 5):
+                    if expected > 1:
+                        probe = self.run_helper("next-session-number.sh")
+                        self.assertEqual(probe.stdout.strip(), str(expected), probe.stderr)
+                    result = self.run_helper("write-session.sh", "--auto-number", "Fixture", "9:00am",
+                                             body="### Summary\n" + (quoted if expected == 1 else "Done") + "\n")
+                    self.assert_ok(result)
+                    self.assertIn(f"Session number assigned: {expected}\n", result.stdout)
+
+    def test_unclosed_fence_does_not_repeat_session_numbers(self):
+        self.log.write_text("## Session 1 - First\n```\nleft open\n\n## Session 2 - Second\n")
+        result = self.run_helper("write-session.sh", "--auto-number", "Third", "9:00am", body="Done\n")
+        self.assertIn("Session number assigned: 3\n", result.stdout)
+
+    def test_section_writers_ignore_headings_quoted_in_a_fence(self):
+        quoted = ("```md\n## Session 2 - Quoted\n### Summary\nQuoted\n### Files Updated\n- quoted.md\n"
+                  "### Pickup Context\nQuoted\n```\n")
+        first = "## Session 1 - First\n### Summary\n" + quoted + "### Files Updated\n- one.md\n### Pickup Context\nEnd\n"
+        second = "## Session 2 - Real\n### Summary\nReal\n### Files Updated\n- two.md\n### Pickup Context\nEnd\n"
+        cases = (
+            ("update-session-section.sh", ("2", "Summary", "--replace"), "New",
+             first + second.replace("Summary\nReal\n", "Summary\nNew\n\n")),
+            ("update-session-section.sh", ("1", "Files Updated"), "new.md",
+             first.replace("- one.md\n", "- one.md\n- new.md\n") + second),
+            ("update-session-section.sh", ("1", "Summary", "--replace"), "New",
+             first.replace(quoted, "New\n\n") + second),
+            ("backfill-files-updated.sh", ("2",), "new.md",
+             first + second.replace("- two.md\n", "- two.md\n- new.md\n")),
+            ("backfill-files-updated.sh", ("1",), "quoted.md",
+             first.replace("- one.md\n", "- one.md\n- quoted.md\n") + second),
+        )
+        for helper, args, body, expected in cases:
+            with self.subTest(helper=helper, args=args):
+                self.log.write_text(first + second)
+                self.assert_ok(self.run_helper(helper, *args, body=body + "\n"))
+                self.assertEqual(self.log.read_text(), expected)
+
+    def test_replace_never_swallows_the_next_session_after_a_leaked_fence(self):
+        second = "## Session 2 - Second\n### Summary\n{}### Pickup Context\nEnd\n"
+        for later in ("Done\n", "```\ncode\n```\n", "```bash\ncode\n```\n"):
+            with self.subTest(later=later):
+                tail = second.format(later)
+                self.log.write_text("## Session 1 - First\n### Summary\n```\nleft open\n" + tail)
+                self.assert_ok(self.run_helper("update-session-section.sh", "1", "Summary", "--replace",
+                                               body="Repaired\n"))
+                self.assertEqual(self.log.read_text(),
+                                 "## Session 1 - First\n### Summary\nRepaired\n\n" + tail)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "relies on Linux's per-string argument limit")
+    def test_failed_write_is_reported_and_leaves_no_temporary(self):
+        text = "x" * 200000 + "\n"
+        files = "### Files Updated\n{}### Pickup Context\nEnd\n"
+        cases = (
+            ("update-session-section.sh", ("1", "Summary", "--replace"), "Old\n"),
+            ("update-session-section.sh", ("1", "Summary"), "Old\n"),
+            ("update-session-section.sh", ("1", "Summary"), "None\n"),
+            ("update-session-section.sh", ("1", "Files Created"), "Old\n"),
+            ("backfill-files-updated.sh", ("1",), "- a.md\n"),
+            ("backfill-files-updated.sh", ("1",), "None\n"),
+            ("backfill-files-updated.sh", ("1", "--section", "Files Created"), "- a.md\n"),
+        )
+        for helper, args, body in cases:
+            with self.subTest(helper=helper, args=args, body=body):
+                original = "## Session 1 - Fixture\n### Summary\n" + body + files.format(body)
+                self.log.write_text(original)
+                result = self.run_helper(helper, *args, body="new.md - " + text)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("nothing was written", result.stderr)
+                self.assertNotIn("Session 1", result.stdout)
+                self.assertEqual(self.log.read_text(), original)
+                self.assertFalse(Path(str(self.log) + ".tmp").exists())
+                self.assertFalse((self.root / "state/.session-state/boundary-fixture.tsv").exists())
+
+    def test_very_long_log_can_still_be_edited(self):
+        block = "## Session {} - Fixture\n### Files Updated\n- old-{}.md\n### Pickup Context\n" + "Body line\n" * 40
+        original = "".join(block.format(n, n) for n in range(1, 901))
+        for helper, args in (("update-session-section.sh", ("1", "Files Updated")),
+                             ("backfill-files-updated.sh", ("1",))):
+            with self.subTest(helper=helper):
+                self.log.write_text(original)
+                self.assert_ok(self.run_helper(helper, *args, body="new.md - changed\n"))
+                self.assertIn("new.md", self.log.read_text().split("## Session 2 ")[0])
+
     def test_concurrent_section_and_backfill_writers_preserve_session_boundaries(self):
         self.log.write_text("## Session 1 - First\n### Summary\nStart\n"
                             "### Pickup Context\n**Project:** None\n"

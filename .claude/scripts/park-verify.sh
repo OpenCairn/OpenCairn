@@ -1020,27 +1020,29 @@ mount_id() {
     case "$id" in /*) printf 'mount:%s' "$id" ;; esac
 }
 under_vault() { case "$1" in "$VAULT"/*) return 0 ;; *) return 1 ;; esac; }
+# The three functions below answer through a global: called in $(...), a cached
+# answer would be lost with the subshell.
 VAULT_FS_TYPE=""; VAULT_FS_TYPE_SET=false
 vault_fs_type() {
     if [ "$VAULT_FS_TYPE_SET" != true ]; then VAULT_FS_TYPE=$(fs_type "$VAULT"); VAULT_FS_TYPE_SET=true; fi
-    printf '%s' "$VAULT_FS_TYPE"
 }
 VAULT_MOUNT_ID=""; VAULT_MOUNT_ID_SET=false
 vault_mount_id() {
     if [ "$VAULT_MOUNT_ID_SET" != true ]; then VAULT_MOUNT_ID=$(mount_id "$VAULT"); VAULT_MOUNT_ID_SET=true; fi
-    printf '%s' "$VAULT_MOUNT_ID"
 }
 # The vault root's own mount: same type, and the same mount identity when both
 # sides can be probed.
 on_vault_mount() {
-    local type="$1" path="$2" vault_id path_id
-    [ "$type" = "$(vault_fs_type)" ] || return 1
-    vault_id=$(vault_mount_id); path_id=$(mount_id "$path")
-    [ -z "$vault_id" ] || [ -z "$path_id" ] || [ "$vault_id" = "$path_id" ]
+    local type="$1" path="$2" path_id
+    vault_fs_type
+    [ "$type" = "$VAULT_FS_TYPE" ] || return 1
+    vault_mount_id; path_id=$(mount_id "$path")
+    [ -z "$VAULT_MOUNT_ID" ] || [ -z "$path_id" ] || [ "$VAULT_MOUNT_ID" = "$path_id" ]
 }
+SKIP_REASON=""
 content_skip_reason() {
     local t="$1" reason="" prefix type size nul prefixes=()
-    if [ -n "${CONTENT_SKIP[$t]+x}" ]; then printf '%s' "${CONTENT_SKIP[$t]}"; return 0; fi
+    if [ -n "${CONTENT_SKIP[$t]+x}" ]; then SKIP_REASON="${CONTENT_SKIP[$t]}"; return 0; fi
     for prefix in "${ROW_REMOTE[@]:-}"; do
         [ -n "$prefix" ] && [ "$prefix" = "$t" ] && reason="row annotated (remote)"
     done
@@ -1076,7 +1078,7 @@ content_skip_reason() {
         [ "$((nul))" -gt 0 ] && reason="binary content"
     fi
     CONTENT_SKIP[$t]="$reason"
-    printf '%s' "$reason"
+    SKIP_REASON="$reason"
 }
 is_reference() {
     [ "${#VALID_REFERENCES[@]}" -gt 0 ] && grep -qxF -- "$1" <<< "$(printf '%s\n' "${VALID_REFERENCES[@]}")"
@@ -1092,8 +1094,8 @@ for t in "${TOUCHED[@]:-}"; do
     [ -n "$t" ] && [ "$t" != "$LOG" ] && [ -f "$t" ] || continue
     is_nonlocal "$t" && continue
     is_reference "$t" && continue
-    reason=$(content_skip_reason "$t")
-    [ -n "$reason" ] && pass touched "existence-only ($reason): $(show_path "$t")"
+    content_skip_reason "$t" || true   # keeps a failed probe from ending the run under set -e
+    [ -n "$SKIP_REASON" ] && pass touched "existence-only ($SKIP_REASON): $(show_path "$t")"
 done
 
 # --- separator tokens --------------------------------------------------------
@@ -1116,7 +1118,7 @@ for t in "${SEP_TARGETS[@]}"; do
         SEP_SKIPPED=$((SEP_SKIPPED + 1))
         continue
     fi
-    if [ "$t" != "$LOG" ] && [ -n "$(content_skip_reason "$t")" ]; then
+    if [ "$t" != "$LOG" ] && content_skip_reason "$t" && [ -n "$SKIP_REASON" ]; then
         SEP_SKIPPED=$((SEP_SKIPPED + 1))   # existence-only: announced above
         continue
     fi
@@ -1160,7 +1162,7 @@ for t in "${TOUCHED[@]:-}"; do
     case "$t" in *.md) ;; *) continue ;; esac
     if is_nonlocal "$t"; then LINT_SKIPPED=$((LINT_SKIPPED + 1)); continue; fi
     [ -f "$t" ] || continue
-    if [ "$t" != "$LOG" ] && [ -n "$(content_skip_reason "$t")" ]; then   # existence-only
+    if [ "$t" != "$LOG" ] && content_skip_reason "$t" && [ -n "$SKIP_REASON" ]; then   # existence-only
         LINT_SKIPPED=$((LINT_SKIPPED + 1)); continue
     fi
     case "$t" in                                      # skill/command/script files carry quoted checkbox templates - never lint them, in or out of the vault
@@ -1204,7 +1206,7 @@ CLOSURE_TARGETS=()
 for t in "${CLOSURE_CANDIDATES[@]}"; do
     [ -n "$t" ] && [ -f "$t" ] || continue
     is_nonlocal "$t" && continue
-    if [ "$t" != "$LOG" ] && [ -n "$(content_skip_reason "$t")" ]; then
+    if [ "$t" != "$LOG" ] && content_skip_reason "$t" && [ -n "$SKIP_REASON" ]; then
         [ "${#IDENTS[@]}" -gt 0 ] && echo "INFO closure: existence-only target not grepped: $(show_path "$t")"
         continue
     fi

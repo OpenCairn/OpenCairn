@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,7 @@ class FixtureVault:
         self.git('init', '-q')
         self.git('config', 'user.email', 'fixture@example.invalid')
         self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'commit.gpgsign', 'false')
 
     def git(self, *args, date=None):
         env = {**os.environ}
@@ -49,6 +51,19 @@ class FixtureVault:
         self.git('commit', '-q', '-m', 'auto-save', date=date)
         return subprocess.run(['git', '-C', str(self.root), 'rev-parse', '--short', 'HEAD'],
                               check=True, capture_output=True, text=True).stdout.strip()
+
+
+class FixtureVaultTests(unittest.TestCase):
+    def test_commits_ignore_a_global_signing_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'gitconfig'
+            config.write_text('[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/signer\n')
+            root = Path(tmp) / 'vault'
+            root.mkdir()
+            with mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+                vault = FixtureVault(root)
+                vault.write('note.md', 'fixture\n')
+                self.assertTrue(vault.commit('2026-03-09T12:00:00+10:00'))
 
 
 class WindowCase(unittest.TestCase):
@@ -114,6 +129,32 @@ class ResurrectedRoutedLinesTests(WindowCase):
             self.assertIn('unavailable', r.stdout)
 
 
+    def test_backslash_in_a_task_does_not_hide_its_resurrection(self):
+        v = self.vault
+        task = r'- [ ] Move C:\new\tmp and [[Note\|alias]]'
+        v.write('01 Now/This Week.md', f'# This Week\n\n{task}\n')
+        v.commit('2026-03-12T09:00:00+10:00')
+        v.write('01 Now/This Week.md', '# This Week\n\n')
+        v.write('04 Areas/Topic Home.md', f'# Topic\n\n{task}\n')
+        v.commit('2026-03-12T09:10:00+10:00')
+        v.write('01 Now/This Week.md', f'# This Week\n\n{task}\n')
+        v.commit('2026-03-12T09:20:00+10:00')
+        n, out = self.hits('2026-03-12', '2026-03-12')
+        self.assertEqual(n, 1, out)
+        self.assertIn(task[6:], out)
+
+    def test_unknown_planning_file_is_unavailable_not_zero(self):
+        script = SCRIPTS / 'resurrected-routed-lines.sh'
+        r = run([script, '2026-03-11', '2026-03-11', '01 Now/This Weak.md'], self.env)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('01 Now/This Weak.md', r.stdout)
+        self.assertNotIn('ROUTED-THEN-RESURRECTED: 0', r.stdout)
+        # A file deleted since is still checked over the window that holds its history.
+        (self.vault.root / '01 Now/This Week.md').unlink()
+        self.vault.commit('2026-03-13T09:00:00+10:00')
+        self.assertEqual(self.hits('2026-03-11', '2026-03-11')[0], 1)
+
+
 class LocatorRotgunTests(WindowCase):
     def setUp(self):
         super().setUp()
@@ -156,6 +197,14 @@ class LocatorRotgunTests(WindowCase):
         ignore.parent.mkdir(parents=True, exist_ok=True)
         ignore.write_text('# comments only\n\n')
         self.assertEqual(self.rows(self.before)[0], 1)
+
+
+    def test_non_ascii_note_name_is_reported(self):
+        self.vault.write('03 Projects/Caf\u00e9 \u2013 plan.md', '# Plan\n- See Other Note line 12.\n')
+        rev = self.vault.commit('2026-03-11T10:00:00+10:00')
+        n, out = self.rows(rev)
+        self.assertEqual(n, 1, out)
+        self.assertIn('03 Projects/Caf\u00e9 \u2013 plan.md | ', out)
 
 
 class HostedDocCallTests(unittest.TestCase):

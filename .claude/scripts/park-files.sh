@@ -153,7 +153,7 @@ diff_candidates() {
 }
 for repo in "$@"; do
     if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
-        git -C "$repo" status --short | sed "s|^|[repo]\t$repo\t|" || true
+        git -C "$repo" status --short | REPO="$repo" awk '{ print "[repo]\t" ENVIRON["REPO"] "\t" $0 }' || true
         diff_candidates "$repo"
     else
         printf '[repo]\t%s\tERROR: not a git repo\n' "$repo"

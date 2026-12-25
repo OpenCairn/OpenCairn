@@ -82,8 +82,18 @@ LOCK_FILE="$LOCK_DIR/.lock"
 # Acquire lock
 _lock "$LOCK_FILE" 10 || { echo "Failed to acquire lock" >&2; exit 1; }
 
+# A failed write must not reach the success message. The content is unset first:
+# exported and oversized, it would make every later command fail to start too.
+_write_failed() {
+    unset _AWK_CONTENT _AWK_FILE_LIST
+    rm -f "${SESSION_FILE}.tmp"
+    echo "ERROR: could not write $SESSION_FILE; nothing was written" >&2
+    exit 1
+}
+
 # Find session heading
-SESSION_HEADING=$({ grep -n "^## Session ${SESSION_NUM} - " "$SESSION_FILE" || true; } | head -1 | cut -d: -f1)
+MASKED=$(_mask_fences "$SESSION_FILE")
+SESSION_HEADING=$(printf '%s\n' "$MASKED" | { grep -n "^## Session ${SESSION_NUM} - " || true; } | head -1 | cut -d: -f1)
 if [ -z "$SESSION_HEADING" ]; then
     echo "Could not find Session ${SESSION_NUM} heading"
     _unlock
@@ -91,7 +101,8 @@ if [ -z "$SESSION_HEADING" ]; then
 fi
 
 # Find session block end (next session heading or EOF)
-NEXT_HEADING=$(tail -n +$((SESSION_HEADING + 1)) "$SESSION_FILE" | { grep -n "^## Session " || true; } | head -1 | cut -d: -f1)
+# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE the writer.
+NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' <<< "$MASKED")
 if [ -n "$NEXT_HEADING" ]; then
     END_LINE=$((SESSION_HEADING + NEXT_HEADING - 1))
 else
@@ -100,10 +111,10 @@ fi
 
 # Find the exact selected heading within this session block. Missing Files
 # sections may be created at Pickup Context only, never in a neighbouring entry.
-FILES_UPDATED_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e "### $SECTION_NAME" -e "### $SECTION_NAME"$'\r' || true; } | head -1 | cut -d: -f1)
+FILES_UPDATED_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e "### $SECTION_NAME" -e "### $SECTION_NAME"$'\r' || true; } | head -1 | cut -d: -f1)
 MISSING_SECTION=false
 if [ -z "$FILES_UPDATED_LINE" ]; then
-    PICKUP_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
+    PICKUP_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
     if [ -z "$PICKUP_LINE" ]; then
         echo "Could not find '### ${SECTION_NAME}' or Pickup Context in Session ${SESSION_NUM}"
         _unlock
@@ -120,14 +131,14 @@ fi
 SECTION_END=$(awk -v start="$FILES_UPDATED_ABS" -v end="$END_LINE" '
     NR > start && NR <= end && /^### / { print NR; found=1; exit }
     END { if (!found) print end + 1 }
-' "$SESSION_FILE")
+' <<< "$MASKED")
 
 # Numeric predicates also make an empty section an empty range (unlike sed's
 # reversed start,end range, which can still return the start line).
 SECTION_CONTENT=""
 if [ "$MISSING_SECTION" = "false" ]; then
     SECTION_CONTENT=$(awk -v start="$FILES_UPDATED_ABS" -v end="$SECTION_END" '
-        NR > start && NR < end
+        NR > start && NR < end { sub(/\r$/, ""); print }
     ' "$SESSION_FILE")
 fi
 
@@ -205,20 +216,16 @@ _extract_path() {
     printf '%s' "$p"
 }
 
-# Normalise for comparison: reduce an absolute or ~-relative vault path to its
-# vault-relative form, so the same file written two ways compares equal.
-# Prefers $VAULT_PATH when the caller exported it; otherwise derives the vault
-# directory name from it and strips any absolute prefix up to that name.
-# Platform-agnostic by construction — Linux (/home/<user>/), macOS
-# (/Users/<user>/) and Git Bash (/c/Users/<user>/) differ only in that prefix.
+# Normalise for comparison: reduce an absolute or ~-relative path under
+# $VAULT_PATH to its vault-relative form, so the same file written two ways
+# compares equal. Only that exact root is stripped: another folder that shares
+# the vault's name holds different files.
 _norm_path() {
-    local p="$1" root="${VAULT_PATH:-}" vdir
-    if [ -n "$root" ]; then
-        root="${root%/}"
-        p="${p#"$root"/}"
-    fi
-    vdir=$(basename "${root:-Files}")
-    printf '%s' "$p" | sed "s|^~/$vdir/||; s|^.*/$vdir/||"
+    local p="$1" root="${VAULT_PATH:-}"
+    # shellcheck disable=SC2088  # a literal "~/" pattern, not a tilde to expand
+    case "$p" in "~/"*) p="$HOME/${p#\~/}" ;; esac
+    [ -z "$root" ] || p="${p#"${root%/}"/}"
+    printf '%s' "$p"
 }
 
 # Dedup: skip incoming lines whose path is already present.
@@ -236,9 +243,9 @@ done <<< "$SECTION_CONTENT"
 
 # Preserve existing Created/Updated ownership in every mode; no automatic
 # transfer from one Files section to another is implied by --section.
-CREATED_CONTENT=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | awk -v selected="### $SECTION_NAME" '
-    { heading = $0; sub(/\r$/, "", heading) }
-    heading ~ /^### Files (Created|Updated)$/ { inside=(heading != selected); next }
+CREATED_CONTENT=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | awk -v selected="### $SECTION_NAME" '
+    { sub(/\r$/, "") }
+    /^### Files (Created|Updated)$/ { inside=($0 != selected); next }
     /^### / { inside=0 }
     inside { print }
 ')
@@ -332,20 +339,32 @@ FILE_LIST="$DEDUPED_LIST"
 # Preserve original file permissions
 ORIG_PERMS=$(stat -c '%a' "$SESSION_FILE" 2>/dev/null || stat -f '%Lp' "$SESSION_FILE" 2>/dev/null || echo "644")
 
+# Rows take the line ending of the heading they are written under (or before).
+EOL_CR=""
+case "$(sed -n "${FILES_UPDATED_ABS}p" "$SESSION_FILE")" in
+    *$'\r')
+        EOL_CR=$'\r'
+        NEWLINE=$'\n'
+        FILE_LIST=${FILE_LIST//$EOL_CR/}
+        FILE_LIST=${FILE_LIST//$NEWLINE/$EOL_CR$NEWLINE}$EOL_CR
+        ;;
+esac
+
+# Placeholder "None" line: "None", "- None.", "- None (explanation)".
+# Neither "None - work completed" nor a filename such as "None.md" is one.
+# Uses [ \t] instead of \s for POSIX/macOS compatibility
+NONE_RE="^-?[ 	]*None(\.?[ 	]*$|\.[ 	]|[ 	]*\(|—)"
 if [ "$MISSING_SECTION" = "true" ]; then
-    export _AWK_INSERT_BEFORE="$FILES_UPDATED_ABS" _AWK_HEADING="### $SECTION_NAME" _AWK_FILE_LIST="$FILE_LIST"
+    export _AWK_INSERT_BEFORE="$FILES_UPDATED_ABS" _AWK_HEADING="### $SECTION_NAME$EOL_CR" _AWK_FILE_LIST="$FILE_LIST" _AWK_BLANK="$EOL_CR"
     awk '
         NR == ENVIRON["_AWK_INSERT_BEFORE"]+0 {
-            print ENVIRON["_AWK_HEADING"]; print ENVIRON["_AWK_FILE_LIST"]; print ""
+            print ENVIRON["_AWK_HEADING"]; print ENVIRON["_AWK_FILE_LIST"]; print ENVIRON["_AWK_BLANK"]
         }
         { print }
-    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
-    unset _AWK_INSERT_BEFORE _AWK_HEADING _AWK_FILE_LIST
-elif echo "$SECTION_CONTENT" | grep -qE "^-?[ 	]*None($|[^- 	]|[ 	]*\()"; then
-    # Find placeholder "None" line — matches: "None", "- None", "- None (explanation)", "- None."
-    # Does NOT match "None - work completed" (intentional content, not a placeholder)
-    # Uses [ \t] instead of \s for POSIX/macOS compatibility
-    NONE_LINE=$(printf '%s\n' "$SECTION_CONTENT" | { grep -nE "^-?[ 	]*None($|[^- 	]|[ 	]*\()" || true; } | head -1 | cut -d: -f1)
+    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
+    unset _AWK_INSERT_BEFORE _AWK_HEADING _AWK_FILE_LIST _AWK_BLANK
+elif echo "$SECTION_CONTENT" | grep -qE "$NONE_RE"; then
+    NONE_LINE=$(printf '%s\n' "$SECTION_CONTENT" | { grep -nE "$NONE_RE" || true; } | head -1 | cut -d: -f1)
     if [ -n "$NONE_LINE" ]; then
         NONE_ABS=$((FILES_UPDATED_ABS + NONE_LINE))
         # Replace the None line with the file list
@@ -354,7 +373,7 @@ elif echo "$SECTION_CONTENT" | grep -qE "^-?[ 	]*None($|[^- 	]|[ 	]*\()"; then
         awk '
             NR == ENVIRON["_AWK_NONE_LINE"]+0 { print ENVIRON["_AWK_FILE_LIST"]; next }
             { print }
-        ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+        ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
         unset _AWK_NONE_LINE _AWK_FILE_LIST
     fi
 else
@@ -377,7 +396,7 @@ else
     awk '
         NR == ENVIRON["_AWK_INSERT"]+0 { print; print ENVIRON["_AWK_FILE_LIST"]; next }
         { print }
-    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
     unset _AWK_INSERT _AWK_FILE_LIST
 fi
 

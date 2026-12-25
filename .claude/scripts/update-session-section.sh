@@ -159,8 +159,18 @@ LOCK_FILE="$LOCK_DIR/.lock"
 # Acquire lock
 _lock "$LOCK_FILE" 10 || { echo "Failed to acquire lock" >&2; exit 1; }
 
+# A failed write must not reach the success message. The content is unset first:
+# exported and oversized, it would make every later command fail to start too.
+_write_failed() {
+    unset _AWK_CONTENT _AWK_FILE_LIST
+    rm -f "${SESSION_FILE}.tmp" ${SESSION_PRE:+"$SESSION_PRE"}
+    echo "ERROR: could not write $SESSION_FILE; nothing was written" >&2
+    exit 1
+}
+
 # Find session heading
-SESSION_HEADING=$({ grep -n "^## Session ${SESSION_NUM} - " "$SESSION_FILE" || true; } | head -1 | cut -d: -f1)
+MASKED=$(_mask_fences "$SESSION_FILE")
+SESSION_HEADING=$(printf '%s\n' "$MASKED" | { grep -n "^## Session ${SESSION_NUM} - " || true; } | head -1 | cut -d: -f1)
 if [ -z "$SESSION_HEADING" ]; then
     echo "Could not find Session ${SESSION_NUM} heading"
     _unlock
@@ -202,7 +212,8 @@ PY_RENAME
 fi
 
 # Find session block end (next session heading or EOF)
-NEXT_HEADING=$(tail -n +$((SESSION_HEADING + 1)) "$SESSION_FILE" | { grep -n "^## Session " || true; } | head -1 | cut -d: -f1)
+# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE the writer.
+NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' <<< "$MASKED")
 if [ -n "$NEXT_HEADING" ]; then
     END_LINE=$((SESSION_HEADING + NEXT_HEADING - 1))
 else
@@ -210,11 +221,11 @@ else
 fi
 
 # Find section heading within this session block (fixed-string match for names with slashes)
-SECTION_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e "### ${SECTION_NAME}" -e "### ${SECTION_NAME}"$'\r' || true; } | head -1 | cut -d: -f1)
+SECTION_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e "### ${SECTION_NAME}" -e "### ${SECTION_NAME}"$'\r' || true; } | head -1 | cut -d: -f1)
 if [ -z "$SECTION_LINE" ]; then
     case "$SECTION_NAME" in
         'Files Created'|'Files Updated'|'Files Deleted')
-            PICKUP_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
+            PICKUP_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
             if [ -n "$PICKUP_LINE" ]; then
                 INSERT_BEFORE=$((SESSION_HEADING + PICKUP_LINE - 1))
                 ORIG_PERMS=$(stat -c '%a' "$SESSION_FILE" 2>/dev/null || stat -f '%Lp' "$SESSION_FILE" 2>/dev/null || echo "644")
@@ -224,7 +235,7 @@ if [ -z "$SECTION_LINE" ]; then
                         print ENVIRON["_AWK_HEADING"]; print ENVIRON["_AWK_CONTENT"]; print ""
                     }
                     { print }
-                ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+                ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
                 unset _AWK_INSERT_BEFORE _AWK_HEADING _AWK_CONTENT
                 chmod "$ORIG_PERMS" "$SESSION_FILE"
                 _session_record_write "update-session-section" "$SESSION_FILE"
@@ -241,7 +252,7 @@ fi
 SECTION_ABS=$((SESSION_HEADING + SECTION_LINE - 1))
 
 # Find the next section heading after this one (bounded by session block end)
-NEXT_SECTION=$(sed -n "$((SECTION_ABS + 1)),${END_LINE}p" "$SESSION_FILE" | { grep -n "^### " || true; } | head -1 | cut -d: -f1)
+NEXT_SECTION=$(printf '%s\n' "$MASKED" | sed -n "$((SECTION_ABS + 1)),${END_LINE}p" | { grep -n "^### " || true; } | head -1 | cut -d: -f1)
 if [ -n "$NEXT_SECTION" ]; then
     # Exclusive boundary: the next heading itself, even without a blank separator.
     SECTION_END=$((SECTION_ABS + NEXT_SECTION))
@@ -273,13 +284,13 @@ if [ "$REPLACE_MODE" = "true" ]; then
         }
         NR > ENVIRON["_AWK_SECTION_START"]+0 && NR < ENVIRON["_AWK_SECTION_END"]+0 { next }
         { print }
-    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+    ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
     unset _AWK_SECTION_START _AWK_SECTION_END _AWK_CONTENT _AWK_TRAILING
 else
     # Append mode: check for "None" or append after last content
     SECTION_BODY=$(awk -v start="$SECTION_ABS" -v end="$SECTION_END" 'NR > start && NR < end' "$SESSION_FILE")
 
-    # Check if section body is a single non-blank line starting with "None"
+    # Check if section body is a single non-blank "None" placeholder line
     NON_BLANK_COUNT=0
     FIRST_NON_BLANK=""
     while IFS= read -r line; do
@@ -292,7 +303,15 @@ else
         fi
     done <<< "$SECTION_BODY"
 
-    if [ "$NON_BLANK_COUNT" -eq 1 ] && echo "$FIRST_NON_BLANK" | grep -q "^None"; then
+    # "None" plus a further word is a placeholder in a file list but may open a
+    # real sentence in a prose section.
+    PLACEHOLDER=false
+    case "$FIRST_NON_BLANK" in
+        None|None.|None\(*|'None ('*|None—*|'None —'*) PLACEHOLDER=true ;;
+        None[[:space:]]*) case "$SECTION_NAME" in 'Files Created'|'Files Updated'|'Files Deleted') PLACEHOLDER=true ;; esac ;;
+    esac
+
+    if [ "$NON_BLANK_COUNT" -eq 1 ] && [ "$PLACEHOLDER" = "true" ]; then
         # Find the actual "None" line in the file
         NONE_ABS=$(printf '%s\n' "$SECTION_BODY" | { grep -n "^None" || true; } | head -1 | cut -d: -f1)
         if [ -n "$NONE_ABS" ]; then
@@ -302,7 +321,7 @@ else
             awk '
                 NR == ENVIRON["_AWK_NONE_LINE"]+0 { print ENVIRON["_AWK_CONTENT"]; next }
                 { print }
-            ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+            ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
             unset _AWK_NONE_LINE _AWK_CONTENT
         fi
     else
@@ -319,7 +338,7 @@ else
         awk '
             NR == ENVIRON["_AWK_INSERT"]+0 { print; print ENVIRON["_AWK_CONTENT"]; next }
             { print }
-        ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+        ' "$SESSION_FILE" > "${SESSION_FILE}.tmp" && mv "${SESSION_FILE}.tmp" "$SESSION_FILE" || _write_failed
         unset _AWK_INSERT _AWK_CONTENT
     fi
 fi

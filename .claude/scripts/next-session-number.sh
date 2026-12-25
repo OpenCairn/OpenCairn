@@ -20,6 +20,8 @@
 
 set -euo pipefail
 
+source "$(dirname "$0")/lib-session.sh"
+
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <session-file>" >&2
     exit 1
@@ -39,17 +41,15 @@ if [ -f "$SESSION_FILE" ]; then
     # whenever a session body quotes a heading in a fenced example, which
     # surfaces downstream as phantom "missed sessions" in /goodnight Step 2's
     # reconciliation against --auto-number's assigned N.
-    LAST_NUM=$(awk '
-        /^```/  { fence = !fence; next }
-        /^~~~/  { fence = !fence; next }
-        !fence && /^## Session [0-9]+/ {
+    LAST_NUM=$(_mask_fences "$SESSION_FILE" | awk '
+        /^## Session [0-9]+/ {
             if (match($0, /[0-9]+/)) {
                 n = substr($0, RSTART, RLENGTH) + 0
                 if (n > max) max = n
             }
         }
         END { print max + 0 }
-    ' "$SESSION_FILE")
+    ')
     LAST_NUM="${LAST_NUM:-0}"
     echo $((LAST_NUM + 1))
 else

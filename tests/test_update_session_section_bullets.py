@@ -141,5 +141,28 @@ class UpdateSessionSectionBulletTests(unittest.TestCase):
         self.assertIn('mentions OPENCAIRN-LOCKED-EDIT-SEP inline', after)
 
 
+    def test_append_keeps_prose_that_merely_begins_with_none(self):
+        for prose in ('None of the tests ran, but the fix landed.', 'Nonetheless it works.'):
+            with self.subTest(prose=prose):
+                before = HEAD.replace('Done', prose) + TAIL
+                after = self.run_helper(before, 'More.\n', 'Summary')
+                self.assertEqual(after, before.replace(prose, prose + '\nMore.'))
+        before = HEAD + '### Files Created\nNone.md\n' + TAIL
+        after = self.run_helper(before, 'A.md - new\n', 'Files Created')
+        self.assertEqual(after, before.replace('None.md\n', 'None.md\n- A.md - new\n'))
+
+    def test_append_still_replaces_a_none_placeholder(self):
+        for placeholder in ('None', 'None.', 'None (nothing yet)', 'None(nothing yet)',
+                            'None \u2014 nothing yet', 'None\u2014nothing yet'):
+            for section in ('Summary', 'Files Created'):
+                with self.subTest(placeholder=placeholder, section=section):
+                    before = '## Session 1 - Fixture\n\n### ' + section + '\n' + placeholder + '\n' + TAIL
+                    after = self.run_helper(before, '- A.md - new\n', section)
+                    self.assertEqual(after, before.replace(placeholder + '\n', '- A.md - new\n', 1))
+        before = HEAD + '### Files Created\nNone this session\n' + TAIL
+        after = self.run_helper(before, 'A.md - new\n', 'Files Created')
+        self.assertEqual(after, before.replace('None this session', '- A.md - new'))
+
+
 if __name__ == '__main__':
     unittest.main()

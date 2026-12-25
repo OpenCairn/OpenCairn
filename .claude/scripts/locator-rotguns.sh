@@ -33,7 +33,7 @@ npat=$(grep -c . "$PAT")
 re='\b[Ll]ines? [0-9]+([–-][0-9]+)?\b'
 paths=("01 Now" "03 Projects" "06 Archive/OpenCairn/Session Logs" ":(exclude,glob)**/*Conflicted copy*" ":(exclude,glob)**/*.sync-conflict-*")
 echo "window: $since .. $until; as-of $rev; ignore patterns: $npat"
-rows=$(git -C "$VAULT" log --since="$since" --until="$until" -p --format= --unified=0 -- "${paths[@]}" |
+rows=$(git -C "$VAULT" -c core.quotePath=false log --since="$since" --until="$until" -p --format= --unified=0 -- "${paths[@]}" |
   awk '/^\+\+\+ b\//{f=substr($0,7); sub(/\t$/,"",f); next} /^\+[^+]/{print f "\t" substr($0,2)}' |
   grep -P "\t.*($re)" | sort -u |
   while IFS=$'\t' read -r f l; do
