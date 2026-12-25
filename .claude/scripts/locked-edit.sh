@@ -439,6 +439,15 @@ PY
         exit 1
     fi
 
+    MOVE_SETTLE_TIMEOUT_SECONDS="${LOCKED_EDIT_MOVE_TIMEOUT_SECONDS:-10}"
+    case "$MOVE_SETTLE_TIMEOUT_SECONDS" in
+        ''|*[!0-9]*) echo "LOCKED_EDIT_MOVE_TIMEOUT_SECONDS must be an integer" >&2; exit 1 ;;
+    esac
+    if [ "$MOVE_SETTLE_TIMEOUT_SECONDS" -lt 1 ] || [ "$MOVE_SETTLE_TIMEOUT_SECONDS" -gt 60 ]; then
+        echo "LOCKED_EDIT_MOVE_TIMEOUT_SECONDS must be between 1 and 60" >&2
+        exit 1
+    fi
+
     _obsidian_read_nonempty() {
         "$PYTHON_BIN" - "$OBSIDIAN_CALL_TIMEOUT_SECONDS" "$@" <<'PY'
 import subprocess, sys, time
@@ -574,14 +583,6 @@ except subprocess.TimeoutExpired:
     pass
 PY
 
-    MOVE_SETTLE_TIMEOUT_SECONDS="${LOCKED_EDIT_MOVE_TIMEOUT_SECONDS:-10}"
-    case "$MOVE_SETTLE_TIMEOUT_SECONDS" in
-        ''|*[!0-9]*) echo "LOCKED_EDIT_MOVE_TIMEOUT_SECONDS must be an integer" >&2; exit 1 ;;
-    esac
-    if [ "$MOVE_SETTLE_TIMEOUT_SECONDS" -lt 1 ] || [ "$MOVE_SETTLE_TIMEOUT_SECONDS" -gt 60 ]; then
-        echo "LOCKED_EDIT_MOVE_TIMEOUT_SECONDS must be between 1 and 60" >&2
-        exit 1
-    fi
     MOVE_DEADLINE=$(( $(date +%s) + MOVE_SETTLE_TIMEOUT_SECONDS ))
     MOVE_COMPLETE=false
     MOVE_VERIFY_RC=""
@@ -615,9 +616,12 @@ if hashlib.sha256(destination_bytes).hexdigest() != expected:
     if source_copy and os.path.isfile(source_copy):
         source_bytes = pathlib.Path(source_copy).read_bytes()
         if hashlib.sha256(source_bytes).hexdigest() == expected:
-            healed = source_bytes.replace(
-                ("[[" + source_no_ext).encode("utf-8"),
-                ("[[" + destination_no_ext).encode("utf-8"),
+            # The target must end here: a sibling note may share this name as a prefix.
+            healed = re.sub(
+                re.escape(("[[" + source_no_ext).encode("utf-8"))
+                + rb"(?=(?:\.[mM][dD])?[ \t]*(?:\]\]|\\?\||#))",
+                lambda _: ("[[" + destination_no_ext).encode("utf-8"),
+                source_bytes,
             )
             accepted = healed != source_bytes and healed == destination_bytes
     if not accepted:
@@ -969,7 +973,7 @@ fi
 # even if another writer creates the note in the meantime.
 MISSING_TARGET=0
 case "$MODE" in
-    --replace|--replace-all|--replace-many|--replace-whole)
+    --replace|--replace-all|--replace-many|--replace-whole|--delete-section)
         if [ "$EXPECTED_SNAPSHOT" != MISSING ] && [ ! -e "$TARGET" ]; then
             MISSING_TARGET=1
         fi
@@ -1309,7 +1313,7 @@ if mode in ("--show-section", "--delete-section"):
         sys.stderr.write("--delete-section: --no-replacement was given but stdin carries a replacement\n")
         sys.exit(1)
     level = len(wanted.group(1))
-    if not os.path.exists(target):
+    if not target_exists():
         sys.stderr.write("Target file does not exist: %s\n" % target)
         sys.exit(2)
     content = before_bytes.decode("utf-8")
@@ -1395,6 +1399,9 @@ if sep_idx is None:
     sys.exit(1)
 old = "\n".join(lines[:sep_idx])
 new = "\n".join(lines[sep_idx + 1:])
+if not old:
+    sys.stderr.write("%s: the text before the separator is empty\n" % mode)
+    sys.exit(1)
 # A heredoc adds a trailing newline; the most common authoring shape is
 # OLD\n<SEP>\nNEW\n — strip a single trailing newline the heredoc appended to NEW
 # so it doesn't inject a spurious blank line. OLD is taken verbatim.

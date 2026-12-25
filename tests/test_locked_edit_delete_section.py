@@ -228,6 +228,15 @@ class LockedEditDeleteSectionTests(unittest.TestCase):
                 self.assertEqual(self.text(), PLAN)
                 self.assertEqual(result.stdout, "")
 
+    def test_missing_target_creates_neither_parent_nor_lock(self) -> None:
+        self.target = self.vault / "Mistyped" / "This Week.md"
+
+        result = self.run_delete("## Mon 1 — Deep work", sha="0" * 64, no_replacement=True)
+
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("does not exist", result.stderr)
+        self.assertFalse(self.target.parent.exists())
+
     def test_heading_inside_a_code_fence_is_not_a_section(self) -> None:
         self.target.write_text("# Top\n\n```\n## Fenced\n```\n", encoding="utf-8")
 

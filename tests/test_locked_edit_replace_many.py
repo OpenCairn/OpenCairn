@@ -269,6 +269,17 @@ class LockedEditReplaceManyTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"ababa tail")
         self.assertFalse((self.config / ".session-state").exists())
 
+    def test_empty_old_is_refused(self) -> None:
+        for mode, before in (("--replace-all", b"abc"), ("--replace", b"abc"), ("--replace", b"")):
+            with self.subTest(mode=mode, before=before):
+                self.target.write_bytes(before)
+
+                result = self.run_script(mode, f"{SEP}\nX")
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("empty", result.stderr)
+                self.assertEqual(self.target.read_bytes(), before)
+
     def test_replace_all_counts_only_non_overlapping_replacements(self) -> None:
         self.target.write_bytes(b"ababa aba tail")
 

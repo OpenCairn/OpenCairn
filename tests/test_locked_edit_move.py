@@ -486,6 +486,46 @@ class LockedEditMoveTests(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertTrue(destination.exists())
 
+    def test_invalid_settle_timeout_is_refused_before_the_move(self) -> None:
+        source = self.vault / "Old" / "Incident.md"
+        destination = self.vault / "New" / "Incident.md"
+        source.write_text("source\n", encoding="utf-8")
+
+        for value in ("90", "abc"):
+            result = self.run_move(source, destination, LOCKED_EDIT_MOVE_TIMEOUT_SECONDS=value)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("LOCKED_EDIT_MOVE_TIMEOUT_SECONDS", result.stderr)
+            self.assertTrue(source.exists())
+            self.assertFalse(destination.exists())
+
+    def test_self_link_beside_a_link_to_a_sibling_sharing_the_prefix(self) -> None:
+        source = self.vault / "Old" / "Plan.md"
+        destination = self.vault / "New" / "Plan.md"
+        source.write_text(
+            "[[Old/Plan]] [[Old/Plan#Top]] [[Old/Plan|this]] [[Old/Plan\\|cell]]\n"
+            "[[Old/Plan B]] [[Old/Plan.md notes]] [[Old/Plan/Part]]\n",
+            encoding="utf-8",
+        )
+        # The mock heals no escaped pipe, so write the bytes Obsidian leaves.
+        healed = (
+            "[[New/Plan]] [[New/Plan#Top]] [[New/Plan|this]] [[New/Plan\\|cell]]\n"
+            "[[Old/Plan B]] [[Old/Plan.md notes]] [[Old/Plan/Part]]\n"
+        )
+        self.obsidian.write_text(
+            self.obsidian.read_text(encoding="utf-8").replace(
+                "    os.replace(source, destination)\n",
+                "    source.unlink()\n"
+                f"    destination.write_text({healed!r}, encoding='utf-8')\n",
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_move(source, destination)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(destination.read_text(encoding="utf-8"), healed)
+
     def test_refuses_complete_move_with_an_unhealed_old_path_link(self) -> None:
         source = self.vault / "Old" / "Incident.md"
         destination = self.vault / "New" / "Incident.md"
