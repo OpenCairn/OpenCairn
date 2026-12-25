@@ -112,8 +112,8 @@
     "map-day": {
       "source": ".claude/commands/map-day.md",
       "render": "codex/skills/map-day/SKILL.md",
-      "source_sha256": "536233484980a60447dce1f072a78e0e47048c5103c18d702c2ec2bc3de71d3f",
-      "render_sha256": "46ea956c56b3d96529c2b894552d8a5ff50e33e529c5d29918e6c702ce086a85"
+      "source_sha256": "ca93d4db47af4687e7cf13d0c1e7dbfe88b3ae15088d3eccd79211447e469720",
+      "render_sha256": "3cbb0df2e5314d566fcc38a6e84dc40742069d46eeaaecef2ca30e77ec56f430"
     },
     "migrate": {
       "source": ".claude/commands/migrate.md",

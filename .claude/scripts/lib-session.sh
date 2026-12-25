@@ -34,8 +34,7 @@ _session_id() {
 # A fence closes only on its own marker, at least as long, with nothing after it.
 # When a fence is left open (at the end, or where another opens inside it) the
 # file is printed as it is: hiding real headings would let a section replacement
-# run on into the next session. Two open fences pair up and look closed, so a hidden
-# heading in the writer's own form (with its time) and next in sequence counts as open too.
+# run on into the next session.
 _mask_fences() {
     awk '
         { line[NR] = $0; sub(/\r$/, "") }
@@ -53,17 +52,38 @@ _mask_fences() {
             }
             next
         }
-        /^## Session [0-9]+/ {
-            split($0, word, " ")
-            if (!fence) { if (word[3] + 0 > last) last = word[3] + 0 }
-            else if (word[3] + 0 == last + 1 && /\([0-9][0-9]?:[0-9][0-9] ?[AaPp]?[Mm]?\)[ \t]*$/) leaked = 1
-        }
         fence { hidden[NR] = 1 }
         END {
             if (fence) leaked = 1
             for (i = 1; i <= NR; i++) print (hidden[i] && !leaked) ? "" : line[i]
         }
     ' "$1"
+}
+
+# Highest session number in a log. Quoted headings do not count, except one in the
+# writer's own form (with its time) that is next in sequence: open fences may be hiding a
+# real session, and a skipped number is harmless where a repeated one is not.
+_last_session_number() {
+    { _mask_fences "$1"; echo "<<raw>>"; cat "$1"; } | awk '
+        $0 == "<<raw>>" && !raw { raw = 1; next }
+        /^## Session [0-9]+/ {
+            split($0, word, " "); n = word[3] + 0
+            if (!raw) { if (n > last) last = n }
+            else if (n == last + 1 && /\([0-9][0-9]?:[0-9][0-9] ?[AaPp]?[Mm]?\)[ \t\r]*$/) last = n
+        }
+        END { print last + 0 }'
+}
+
+# Succeed when session $2 of log $1 has the same headings whether or not fenced code
+# blocks are read as text. Otherwise a quoted heading, or a pair of fences left open,
+# makes its boundaries a guess, and a section replacement could delete real text.
+_session_layout_is_clear() {
+    local layout='
+        /^## Session / { inside = (index($0, "## Session " n " - ") == 1); if (inside) seen = 1; if (seen) print NR }
+        inside && /^### / { print NR }'
+    [ "$(awk -v n="$2" "$layout" "$1")" = "$(_mask_fences "$1" | awk -v n="$2" "$layout")" ] && return 0
+    echo "Session $2: a code block in this log quotes a heading or was left open, so section boundaries are unclear; nothing was written. Close the block, or indent the quoted headings by four spaces, then retry." >&2
+    return 1
 }
 
 # Writer identity is separate from the ledger's parent session. Explicit

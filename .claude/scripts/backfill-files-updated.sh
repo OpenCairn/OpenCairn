@@ -92,8 +92,8 @@ _write_failed() {
 }
 
 # Find session heading
-MASKED=$(_mask_fences "$SESSION_FILE")
-SESSION_HEADING=$(printf '%s\n' "$MASKED" | { grep -n "^## Session ${SESSION_NUM} - " || true; } | head -1 | cut -d: -f1)
+_session_layout_is_clear "$SESSION_FILE" "$SESSION_NUM" || exit 1
+SESSION_HEADING=$({ grep -n "^## Session ${SESSION_NUM} - " "$SESSION_FILE" || true; } | head -1 | cut -d: -f1)
 if [ -z "$SESSION_HEADING" ]; then
     echo "Could not find Session ${SESSION_NUM} heading"
     _unlock
@@ -101,8 +101,8 @@ if [ -z "$SESSION_HEADING" ]; then
 fi
 
 # Find session block end (next session heading or EOF)
-# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE the writer.
-NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' <<< "$MASKED")
+# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE grep.
+NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' "$SESSION_FILE")
 if [ -n "$NEXT_HEADING" ]; then
     END_LINE=$((SESSION_HEADING + NEXT_HEADING - 1))
 else
@@ -111,10 +111,10 @@ fi
 
 # Find the exact selected heading within this session block. Missing Files
 # sections may be created at Pickup Context only, never in a neighbouring entry.
-FILES_UPDATED_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e "### $SECTION_NAME" -e "### $SECTION_NAME"$'\r' || true; } | head -1 | cut -d: -f1)
+FILES_UPDATED_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e "### $SECTION_NAME" -e "### $SECTION_NAME"$'\r' || true; } | head -1 | cut -d: -f1)
 MISSING_SECTION=false
 if [ -z "$FILES_UPDATED_LINE" ]; then
-    PICKUP_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
+    PICKUP_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
     if [ -z "$PICKUP_LINE" ]; then
         echo "Could not find '### ${SECTION_NAME}' or Pickup Context in Session ${SESSION_NUM}"
         _unlock
@@ -131,7 +131,7 @@ fi
 SECTION_END=$(awk -v start="$FILES_UPDATED_ABS" -v end="$END_LINE" '
     NR > start && NR <= end && /^### / { print NR; found=1; exit }
     END { if (!found) print end + 1 }
-' <<< "$MASKED")
+' "$SESSION_FILE")
 
 # Numeric predicates also make an empty section an empty range (unlike sed's
 # reversed start,end range, which can still return the start line).
@@ -220,8 +220,8 @@ _extract_path() {
 # $VAULT_PATH to its vault-relative form, so the same file written two ways
 # compares equal. Only that exact root is stripped: another folder that shares
 # the vault's name holds different files.
-# The root's shell and resolved spellings count too: a symlinked vault, or C:\ and /c/
-# forms in Git Bash.
+# The root's shell and resolved spellings count too: a symlinked vault, or VAULT_PATH
+# set as C:\... in Git Bash, where rows say /c/...
 VAULT_ROOTS=()
 if [ -n "${VAULT_PATH:-}" ]; then
     VAULT_ROOTS=("${VAULT_PATH%/}")
@@ -254,7 +254,7 @@ done <<< "$SECTION_CONTENT"
 
 # Preserve existing Created/Updated ownership in every mode; no automatic
 # transfer from one Files section to another is implied by --section.
-CREATED_CONTENT=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | awk -v selected="### $SECTION_NAME" '
+CREATED_CONTENT=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | awk -v selected="### $SECTION_NAME" '
     { sub(/\r$/, "") }
     /^### Files (Created|Updated)$/ { inside=($0 != selected); next }
     /^### / { inside=0 }

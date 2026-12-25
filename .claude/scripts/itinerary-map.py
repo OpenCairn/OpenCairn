@@ -30,8 +30,8 @@ order, free stops are slotted by cheapest-insertion to minimise walking.
 
 Geocoded stops that land far from the day's median position (default >50 km)
 are rejected as OUTLIER — a same-named POI in another city geocodes cleanly
-and would otherwise become a silently-wrong pin. A geocoded start is dropped
-the same way. Manual lat/lon points are trusted and never rejected. Needs >=3
+and would otherwise become a silently-wrong pin. A far geocoded start
+is kept with a warning. Manual lat/lon points are trusted and never rejected. Needs >=3
 resolved points to arbitrate; with 2 it can only warn. --max-spread-km 0
 disables the check.
 
@@ -323,7 +323,7 @@ def build_kml(day, ordered, start):
     return "\n".join(parts)
 
 
-def build_daysheet(day, ordered, start, unresolved):
+def build_daysheet(day, ordered, start, unresolved, far_start=""):
     total = 0.0
     rows = []
     prev = start
@@ -348,6 +348,8 @@ def build_daysheet(day, ordered, start, unresolved):
     if unresolved:
         out += ["", "> [!warning] Unresolved coordinates (geocode these on-device in Organic Maps):",
                 "> " + ", ".join(unresolved)]
+    if far_start:
+        out += ["", "> [!warning] " + far_start]
     out += ["", "*Distances are straight-line (crow-flies) — they ignore rivers, blocks and "
             "metro, so a leg crossing water or a barrier is longer on foot than shown.*",
             "*Geocoding © OpenStreetMap contributors (Nominatim).*"]
@@ -375,6 +377,7 @@ def main():
     region = spec.get("region", "")
     cache = load_cache()
     unresolved = []
+    far_start = ""
 
     # Region bbox: only needed (and only fetched) when a stop asks for POI escalation.
     bbox = None
@@ -440,8 +443,8 @@ def main():
                 d = haversine_km(med, (start["lat"], start["lon"]))
                 # Kept: a hotel far from a day trip's stops is often right.
                 if d > args.max_spread_km:
-                    unresolved.append(f"{start['name']} (start is {d:.0f} km from the stops — "
-                                      f"still on the map; check it is the right place)")
+                    far_start = (f"The start, {start['name']}, is {d:.0f} km from the stops: "
+                                 f"check it is the right place.")
                     sys.stderr.write(
                         f"  ! WARNING: start point {start['name']} is {d:.0f} km from the "
                         f"day's median — kept; if it is the wrong place, fix the query or "
@@ -470,7 +473,7 @@ def main():
     with open(kml_path, "w", encoding="utf-8") as f:
         f.write(build_kml(spec["day"], ordered, start))
     with open(sheet_path, "w", encoding="utf-8") as f:
-        f.write(build_daysheet(spec["day"], ordered, start, unresolved))
+        f.write(build_daysheet(spec["day"], ordered, start, unresolved, far_start))
 
     print(f"KML:       {kml_path}")
     print(f"Day-sheet: {sheet_path}")

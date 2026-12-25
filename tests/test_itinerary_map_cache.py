@@ -87,7 +87,8 @@ class WrongCityGuard(unittest.TestCase):
         err, sheet = self.run_map({'name': 'Hostel'})
         self.assertIn('start point Hostel', err)
         self.assertIn('stops from Hostel', sheet)
-        self.assertIn('Hostel (start is', sheet)
+        self.assertIn('The start, Hostel, is', sheet)
+        self.assertNotIn('Unresolved', sheet)
 
     def test_manual_start_is_trusted(self):
         err, sheet = self.run_map({'name': 'Hostel', 'lat': -30.0, 'lon': 100.0})

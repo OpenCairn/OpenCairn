@@ -41,15 +41,7 @@ if [ -f "$SESSION_FILE" ]; then
     # whenever a session body quotes a heading in a fenced example, which
     # surfaces downstream as phantom "missed sessions" in /goodnight Step 2's
     # reconciliation against --auto-number's assigned N.
-    LAST_NUM=$(_mask_fences "$SESSION_FILE" | awk '
-        /^## Session [0-9]+/ {
-            if (match($0, /[0-9]+/)) {
-                n = substr($0, RSTART, RLENGTH) + 0
-                if (n > max) max = n
-            }
-        }
-        END { print max + 0 }
-    ')
+    LAST_NUM=$(_last_session_number "$SESSION_FILE")
     LAST_NUM="${LAST_NUM:-0}"
     echo $((LAST_NUM + 1))
 else

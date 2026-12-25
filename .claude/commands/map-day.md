@@ -168,6 +168,8 @@ python3 "$VAULT_PATH/.claude/scripts/itinerary-map.py" <input.json> \
   - stderr `! WARNING: the two resolved points are … km apart` — fires when only two
     points resolved and they are far apart. The guard can't tell which one is wrong, so
     **nothing is dropped and both pins ship**; check both yourself before trusting the map.
+  - stderr `! WARNING: start point … km from the day's median` — the start is kept on the
+    map. Fine for a day trip; otherwise fix its `query` or supply manual `lat`/`lon`.
   - stderr `No resolvable stops. Aborting.` with exit 1 — nothing resolved, so neither
     the KML nor the day-sheet was written. Fix the queries and re-run.
 - You can't inspect the phone app yourself, so when a manual coord is needed, take it

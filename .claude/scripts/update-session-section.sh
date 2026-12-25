@@ -169,8 +169,8 @@ _write_failed() {
 }
 
 # Find session heading
-MASKED=$(_mask_fences "$SESSION_FILE")
-SESSION_HEADING=$(printf '%s\n' "$MASKED" | { grep -n "^## Session ${SESSION_NUM} - " || true; } | head -1 | cut -d: -f1)
+_session_layout_is_clear "$SESSION_FILE" "$SESSION_NUM" || exit 1
+SESSION_HEADING=$({ grep -n "^## Session ${SESSION_NUM} - " "$SESSION_FILE" || true; } | head -1 | cut -d: -f1)
 if [ -z "$SESSION_HEADING" ]; then
     echo "Could not find Session ${SESSION_NUM} heading"
     _unlock
@@ -212,8 +212,8 @@ PY_RENAME
 fi
 
 # Find session block end (next session heading or EOF)
-# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE the writer.
-NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' <<< "$MASKED")
+# One awk, not a pipe into head: on a huge log an early exit would SIGPIPE grep.
+NEXT_HEADING=$(awk -v s="$SESSION_HEADING" 'NR > s && /^## Session / && !n { n = NR - s } END { if (n) print n }' "$SESSION_FILE")
 if [ -n "$NEXT_HEADING" ]; then
     END_LINE=$((SESSION_HEADING + NEXT_HEADING - 1))
 else
@@ -221,11 +221,11 @@ else
 fi
 
 # Find section heading within this session block (fixed-string match for names with slashes)
-SECTION_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e "### ${SECTION_NAME}" -e "### ${SECTION_NAME}"$'\r' || true; } | head -1 | cut -d: -f1)
+SECTION_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e "### ${SECTION_NAME}" -e "### ${SECTION_NAME}"$'\r' || true; } | head -1 | cut -d: -f1)
 if [ -z "$SECTION_LINE" ]; then
     case "$SECTION_NAME" in
         'Files Created'|'Files Updated'|'Files Deleted')
-            PICKUP_LINE=$(printf '%s\n' "$MASKED" | sed -n "${SESSION_HEADING},${END_LINE}p" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
+            PICKUP_LINE=$(sed -n "${SESSION_HEADING},${END_LINE}p" "$SESSION_FILE" | { grep -nxF -e '### Pickup Context' -e $'### Pickup Context\r' || true; } | head -1 | cut -d: -f1)
             if [ -n "$PICKUP_LINE" ]; then
                 INSERT_BEFORE=$((SESSION_HEADING + PICKUP_LINE - 1))
                 ORIG_PERMS=$(stat -c '%a' "$SESSION_FILE" 2>/dev/null || stat -f '%Lp' "$SESSION_FILE" 2>/dev/null || echo "644")
@@ -252,7 +252,7 @@ fi
 SECTION_ABS=$((SESSION_HEADING + SECTION_LINE - 1))
 
 # Find the next section heading after this one (bounded by session block end)
-NEXT_SECTION=$(printf '%s\n' "$MASKED" | sed -n "$((SECTION_ABS + 1)),${END_LINE}p" | { grep -n "^### " || true; } | head -1 | cut -d: -f1)
+NEXT_SECTION=$(sed -n "$((SECTION_ABS + 1)),${END_LINE}p" "$SESSION_FILE" | { grep -n "^### " || true; } | head -1 | cut -d: -f1)
 if [ -n "$NEXT_SECTION" ]; then
     # Exclusive boundary: the next heading itself, even without a blank separator.
     SECTION_END=$((SECTION_ABS + NEXT_SECTION))

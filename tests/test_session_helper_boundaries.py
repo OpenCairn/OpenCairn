@@ -215,28 +215,39 @@ class SessionHelperBoundaryTests(unittest.TestCase):
         result = self.run_helper("write-session.sh", "--auto-number", "Third", "9:00am", body="Done\n")
         self.assertIn("Session number assigned: 3\n", result.stdout)
 
-    def test_section_writers_ignore_headings_quoted_in_a_fence(self):
-        quoted = ("```md\n## Session 2 - Quoted\n### Summary\nQuoted\n### Files Updated\n- quoted.md\n"
-                  "### Pickup Context\nQuoted\n```\n")
-        first = "## Session 1 - First\n### Summary\n" + quoted + "### Files Updated\n- one.md\n### Pickup Context\nEnd\n"
-        second = "## Session 2 - Real\n### Summary\nReal\n### Files Updated\n- two.md\n### Pickup Context\nEnd\n"
-        cases = (
-            ("update-session-section.sh", ("2", "Summary", "--replace"), "New",
-             first + second.replace("Summary\nReal\n", "Summary\nNew\n\n")),
-            ("update-session-section.sh", ("1", "Files Updated"), "new.md",
-             first.replace("- one.md\n", "- one.md\n- new.md\n") + second),
-            ("update-session-section.sh", ("1", "Summary", "--replace"), "New",
-             first.replace(quoted, "New\n\n") + second),
-            ("backfill-files-updated.sh", ("2",), "new.md",
-             first + second.replace("- two.md\n", "- two.md\n- new.md\n")),
-            ("backfill-files-updated.sh", ("1",), "quoted.md",
-             first.replace("- one.md\n", "- one.md\n- quoted.md\n") + second),
-        )
-        for helper, args, body, expected in cases:
-            with self.subTest(helper=helper, args=args):
-                self.log.write_text(first + second)
-                self.assert_ok(self.run_helper(helper, *args, body=body + "\n"))
-                self.assertEqual(self.log.read_text(), expected)
+    def test_sessions_hidden_by_paired_open_fences_still_count(self):
+        block = "## Session {} - Fixture (9:0{}am)\n### Summary\n```\nleft open\n"
+        self.log.write_text("".join(block.format(n, n) for n in range(1, 5)))
+        self.assertEqual(self.run_helper("next-session-number.sh").stdout.strip(), "5")
+        result = self.run_helper("write-session.sh", "--auto-number", "New", "9:30am", body="Done\n")
+        self.assertIn("Session number assigned: 5\n", result.stdout)
+
+    def test_section_writers_refuse_when_a_code_block_blurs_the_boundaries(self):
+        tail = "### Files Updated\n- one.md\n### Pickup Context\nEnd\n"
+        second = "## Session 2 - Second\n### Summary\n{}### Files Updated\n- two.md\n### Pickup Context\nEnd\n"
+        first = "## Session 1 - First\n### Summary\n"
+        logs = {
+            "quoted session": first + "```md\n## Session 2 - Quoted\n### Summary\nQuoted\n```\n" + tail + second.format("Real\n"),
+            "quoted section": first + "```md\n### Pickup Context\nQuoted\n```\n" + tail + second.format("Real\n"),
+            "fence open in each session": first + "```\nopen\n" + tail + second.format("```\nopen\n"),
+            "two fences open in one session": first + "```\nopen\n" + tail + "```\nopen\n" + second.format("Real\n"),
+        }
+        for name, log in logs.items():
+            for helper, args in (("update-session-section.sh", ("1", "Summary", "--replace")),
+                                 ("backfill-files-updated.sh", ("1",))):
+                with self.subTest(log=name, helper=helper):
+                    self.log.write_text(log)
+                    result = self.run_helper(helper, *args, body="new.md\n")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("nothing was written", result.stderr)
+                    self.assertEqual(self.log.read_text(), log)
+
+    def test_ordinary_code_blocks_and_other_sessions_do_not_block_a_write(self):
+        first = "## Session 1 - First\n### Summary\n```sh\n# comment\nrun\n```\n### Pickup Context\nEnd\n"
+        second = "## Session 2 - Second\n### Summary\n```md\n### Quoted\n```\n### Pickup Context\nEnd\n"
+        self.log.write_text(first + second)
+        self.assert_ok(self.run_helper("update-session-section.sh", "1", "Summary", "--replace", body="New\n"))
+        self.assertEqual(self.log.read_text(), "## Session 1 - First\n### Summary\nNew\n\n### Pickup Context\nEnd\n" + second)
 
     def test_replace_never_swallows_the_next_session_after_a_leaked_fence(self):
         second = "## Session 2 - Second\n### Summary\n{}### Pickup Context\nEnd\n"
@@ -255,18 +266,6 @@ class SessionHelperBoundaryTests(unittest.TestCase):
                 self.log.write_text("## Session 1 - Fixture\n### Next Steps / Open Loops\n" + none + "\n\n### Pickup Context\nEnd\n")
                 self.assert_ok(self.run_helper("update-session-section.sh", "1", "Next Steps / Open Loops", body="- [ ] Task\n"))
                 self.assertNotIn("None", self.log.read_text())
-
-    def test_two_leaked_fences_do_not_hide_the_session_between_them(self):
-        first = "## Session 1 - First (9:00am)\n### Summary\n```\nleft open\n### Pickup Context\nEnd\n"
-        second = "## Session 2 - Second (10:15am)\n### Summary\n```\nleft open\n### Files Updated\n- two.md\n### Pickup Context\nEnd\n"
-        self.log.write_text(first + second)
-        self.assertEqual(self.run_helper("next-session-number.sh").stdout.strip(), "3")
-        self.assert_ok(self.run_helper("backfill-files-updated.sh", "2", body="new.md\n"))
-        self.assertIn("- two.md\n- new.md\n", self.log.read_text())
-        self.log.write_text(first + second)
-        self.assert_ok(self.run_helper("update-session-section.sh", "1", "Summary", "--replace", body="Repaired\n"))
-        self.assertEqual(self.log.read_text(), "## Session 1 - First (9:00am)\n### Summary\nRepaired\n\n"
-                         "### Pickup Context\nEnd\n" + second)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "relies on Linux's per-string argument limit")
     def test_failed_write_is_reported_and_leaves_no_temporary(self):
