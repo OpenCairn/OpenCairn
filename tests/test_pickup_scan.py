@@ -18,7 +18,7 @@ class PickupScanTests(unittest.TestCase):
         self.logs.mkdir()
 
     def scan(self, sections, *options):
-        (self.logs / '2026-01-02.md').write_text('# Session fixture\n\n' + sections)
+        (self.logs / '2026-01-02.md').write_text('# Session fixture\n\n' + sections, encoding='utf-8')
         result = subprocess.run(
             ['bash', str(SCANNER), '--days=36500', *options, str(self.logs)],
             text=True, capture_output=True, check=True)
@@ -50,6 +50,17 @@ class PickupScanTests(unittest.TestCase):
                                               summary=summary, loops=loops))
                 self.assertEqual(rows, [['2026-01-02', '1', 'Fixture pickup', time,
                                          project, str(loops), summary]])
+
+    def test_none_bullets_are_not_open_loops(self):
+        for bullet, loops in [
+            ('- None', 0), ('- None.', 0), ('- None \u2014 work completed', 0), ('- None - work completed', 0),
+            ('- None (work completed)', 0), ('- [ ] None', 0),
+            ('- None of the fixtures pass yet', 1), ('- Nonetheless, rerun the check', 1),
+        ]:
+            with self.subTest(bullet=bullet):
+                rows = self.scan(self.section(loops=0).replace(
+                    '### Next Steps / Open Loops\n', '### Next Steps / Open Loops\n' + bullet + '\n'))
+                self.assertEqual(rows[0][5], str(loops))
 
     def test_hidden_project_filter_uses_project_even_without_time(self):
         hidden = self.root / 'hidden.txt'

@@ -30,9 +30,10 @@ order, free stops are slotted by cheapest-insertion to minimise walking.
 
 Geocoded stops that land far from the day's median position (default >50 km)
 are rejected as OUTLIER — a same-named POI in another city geocodes cleanly
-and would otherwise become a silently-wrong pin. Manual lat/lon stops are
-trusted and never rejected. Needs >=3 resolved points to arbitrate; with 2 it
-can only warn. --max-spread-km 0 disables the check.
+and would otherwise become a silently-wrong pin. A geocoded start is dropped
+the same way. Manual lat/lon points are trusted and never rejected. Needs >=3
+resolved points to arbitrate; with 2 it can only warn. --max-spread-km 0
+disables the check.
 
 Usage:
   itinerary-map.py INPUT.json --outdir DIR [--no-network] [--keep-order]
@@ -65,7 +66,7 @@ class GeocodeNetworkError(Exception):
 # ---- geocoding ------------------------------------------------------------
 def load_cache():
     try:
-        with open(CACHE) as f:
+        with open(CACHE, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -73,7 +74,7 @@ def load_cache():
 
 def save_cache(cache):
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    with open(CACHE, "w") as f:
+    with open(CACHE, "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False, indent=2)
 
 
@@ -164,6 +165,10 @@ def _overpass_query_once(name, bbox, allow_network):
         if lat is not None and lon is not None:
             return {"lat": float(lat), "lon": float(lon),
                     "display": el.get("tags", {}).get("name", name)}
+    # Overpass reports its own timeout as HTTP 200 with no elements and a remark.
+    remark = str(data.get("remark", ""))
+    if "runtime error" in remark.lower() or "timed out" in remark.lower():
+        raise GeocodeNetworkError(remark)
     return None
 
 
@@ -391,7 +396,7 @@ def main():
             sys.stderr.write(f"  ! start point unresolved: {start['name']}\n")
             start = None
         else:
-            start["lat"], start["lon"] = lat, lon
+            start["lat"], start["lon"], start["_src"] = lat, lon, src
 
     stops = []
     for s in spec["stops"]:
@@ -431,6 +436,15 @@ def main():
                 else:
                     kept.append(s)
             stops = kept
+            if start and start["_src"] != "manual":
+                d = haversine_km(med, (start["lat"], start["lon"]))
+                if d > args.max_spread_km:
+                    unresolved.append(start["name"] + " (start; wrong-city outlier — fix query)")
+                    sys.stderr.write(
+                        f"  ! OUTLIER ({d:.0f} km from the day's median): start point "
+                        f"{start['name']} — dropped; fix the query or supply lat/lon "
+                        f"(--max-spread-km to tune)\n")
+                    start = None
         elif len(pts) == 2 and haversine_km(pts[0], pts[1]) > args.max_spread_km:
             sys.stderr.write(
                 f"  ! WARNING: the two resolved points are "

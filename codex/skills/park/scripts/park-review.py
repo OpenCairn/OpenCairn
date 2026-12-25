@@ -1231,6 +1231,10 @@ def cmd_capture(args: argparse.Namespace) -> int:
     _, root, _, _ = state_paths(args.session_id)
     if args.kind == "evidence" and (not args.source or not args.provenance):
         die("evidence receipts require --source and --provenance")
+    if getattr(args, "mutation_for", None):
+        if (not getattr(args, "command", None) or type(getattr(args, "exit_status", None)) is not int
+                or not getattr(args, "cwd", None) or not Path(args.cwd).is_absolute()):
+            die("mutation evidence requires --command, absolute --cwd and integer --exit-status")
     kind = args.kind
     passage = getattr(args, "passage", None)
     if kind == "record" and passage is not None:
@@ -1322,9 +1326,6 @@ def cmd_capture(args: argparse.Namespace) -> int:
         record = load_json(path, {})
         record["dependencies"] = getattr(args, "dependency", None) or []
         if getattr(args, "mutation_for", None):
-            if (not getattr(args, "command", None) or type(getattr(args, "exit_status", None)) is not int
-                    or not getattr(args, "cwd", None) or not Path(args.cwd).is_absolute()):
-                die("mutation evidence requires --command, absolute --cwd and integer --exit-status")
             record["mutation"] = {"paths": args.mutation_for, "command": args.command,
                                   "cwd": args.cwd, "exit_status": args.exit_status}
         atomic_json(path, record)

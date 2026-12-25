@@ -1,12 +1,14 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT = Path(__file__).parents[1] / ".claude/scripts/export-session-transcripts.py"
@@ -332,6 +334,17 @@ class ExportSessionTranscriptsTests(unittest.TestCase):
             self.assertIn("Session source: Codex rollouts", result.stdout)
             self.assert_codex_export(vault, rollout)
 
+    def test_cwd_scoped_lookup_replaces_every_non_alphanumeric_character(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            cwd = root / "my_vault.d/two words"
+            cwd.mkdir(parents=True)
+            project = root / "home/.claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+            project.mkdir(parents=True)
+            with mock.patch.object(exporter.Path, "home", return_value=root / "home"), \
+                    mock.patch.object(exporter.os, "getcwd", return_value=str(cwd)):
+                self.assertEqual(exporter.find_session_dir()[0], project)
+
     def test_old_only_vault_exports_to_legacy_root_without_migrating(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -430,7 +443,7 @@ class ExportSessionTranscriptsTests(unittest.TestCase):
     CODEX_ID = "019c1234-5678-7abc-9def-0123456789ab"
 
     def make_claude_session(self, home: Path, cwd: Path, slug=None, records=None, sid=None) -> Path:
-        path = home / ".claude/projects" / str(cwd).replace("/", "-") / f"{sid or self.CLAUDE_ID}.jsonl"
+        path = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd)) / f"{sid or self.CLAUDE_ID}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         if records is None:
             first = {"type": "user", "timestamp": "2026-08-16T03:04:00Z",

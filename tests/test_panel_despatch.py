@@ -108,6 +108,10 @@ class PanelDespatch(unittest.TestCase):
             d.mkdir(parents=True)
         for name in ("gemini", "codex"):
             self._seat(name)
+        # Only the tools the fakes call: a system directory on PATH could hold a real seat.
+        for tool in ("basename", "cat", "sleep"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        (self.bin / "python3").symlink_to(sys.executable)
         (self.home / ".codex/panel.config.toml").write_text('model = "test-model"\nmodel_reasoning_effort = "xhigh"\n')
         self.work = self.tmp / "work"
         (self.work / "docs/guides").mkdir(parents=True)
@@ -117,7 +121,7 @@ class PanelDespatch(unittest.TestCase):
         self.other.write_text("supporting notes\n")
         self.brief = self.tmp / "raw-brief"
         self.brief.write_text("Review the plan. Disagree where warranted.\n")
-        self.env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", HOME=str(self.home),
+        self.env = dict(os.environ, PATH=str(self.bin), HOME=str(self.home),
                         TMPDIR=str(self.scratch), FAKE_LOG=str(self.log))
         for key in ("CODEX_HOME", "FAKE_SLEEP", "FAKE_EDIT", "FAKE_FAIL", "PANEL_GEMINI_ROUTE", "PANEL_AGY_MODEL",
                     "PANEL_AGY_MIN_WEEKLY", "PANEL_AGY_MIN_5H"):
@@ -239,6 +243,9 @@ class PanelDespatch(unittest.TestCase):
         self.assertRegex(out.stdout, r"gemini\s+returned")
         self.assertIn(f"CHANGED    {self.target}", out.stdout)
         self.assertEqual("the plan under review\n", (run / "baseline/work_docs_guides_plan.md").read_text())
+
+    def test_fixture_path_cannot_reach_an_installed_seat(self):
+        self.assertEqual([str(self.bin)], self.env["PATH"].split(os.pathsep))
 
     def test_missing_binary_and_profile_are_named(self):
         (self.bin / "gemini").unlink()

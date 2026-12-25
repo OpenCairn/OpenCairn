@@ -112,6 +112,15 @@ class TranscriptCleanTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertFalse(self.out.exists())
 
+    def test_empty_input_exits_1_and_writes_nothing(self):
+        for text in ("", " \n\n\t\n"):
+            with self.subTest(text=text):
+                self.body.write_text(text)
+                r = self.run_clean("echo")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("no text", r.stderr)
+                self.assertFalse(self.out.exists())
+
     def test_refuses_to_overwrite_as_usage_error_not_check_failure(self):
         self.out.write_text("existing")
         r = self.run_clean("echo")

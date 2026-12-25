@@ -531,7 +531,15 @@ elif sys.argv[1] == 'upgrade':
         self.assertEqual(self.log.read_bytes(), before)
 
     def test_ots_unavailable_is_honest_and_preserves_snapshot(self):
-        self.env['PATH'] = '/usr/bin:/bin'
+        # Every system tool except ots, which would submit a real timestamp.
+        tools = self.root / 'system-tools'
+        tools.mkdir()
+        for directory in ('/usr/bin', '/bin'):
+            for tool in Path(directory).iterdir():
+                if tool.name != 'ots' and not (tools / tool.name).is_symlink():
+                    (tools / tool.name).symlink_to(tool)
+        self.env['PATH'] = str(tools)
+        self.assertTrue(all(Path(entry).is_relative_to(self.root) for entry in self.env['PATH'].split(os.pathsep)))
         record = self.attest()
         self.assertEqual(record['status'], 'none (ots unavailable)')
         self.assertEqual(Path(record['snapshot']).read_bytes(), self.doc.read_bytes())

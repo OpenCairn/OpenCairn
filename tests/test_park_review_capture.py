@@ -434,6 +434,14 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertEqual(captured.returncode, 0, captured.stderr)
         self.assertEqual(self.run_review(*args).returncode, 0)
 
+    def test_rejected_mutation_capture_leaves_no_receipt(self):
+        before = sorted((self.root / "captures").iterdir())
+        rejected = self.run_review("capture", "--kind", "propagation", "--label", "incomplete",
+                                   "--mutation-for", "fixture-host:/opt/tool", stdin="A rejected receipt.")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("mutation evidence requires", rejected.stderr)
+        self.assertEqual(sorted((self.root / "captures").iterdir()), before)
+
     def test_one_mutation_receipt_covers_several_remote_rows(self):
         remotes = ["fixture-host:/opt/a", "fixture-host:/opt/b"]
         rows = "".join(f"- `{remote}` (remote) - simulated fixture\n" for remote in remotes)

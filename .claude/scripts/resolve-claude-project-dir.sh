@@ -29,7 +29,7 @@
 # unattributed for any destructive branch. Exit 1 when none finds a directory:
 # "project dir: none (...)" is a confirmed absence (derived dir absent and no
 # transcript names the vault); "project dir: lookup failed (...)" means the
-# sweep could not run (rg unavailable) and says nothing about existence.
+# sweep could not run (rg unavailable or failed) and says nothing about existence.
 # Env: CLAUDE_CONFIG_DIR (default ~/.claude); CLAUDE_PROJECT_SWEEP_MAX_FILESIZE
 # (default 50M, passed to rg --max-filesize).
 
@@ -71,15 +71,20 @@ fi
 
 # --max-depth 2: <projects>/<dir>/<file>.jsonl only; memory/ and deeper are skipped.
 token="\"cwd\":\"$VAULT\""
-found=$(rg -l -F --no-ignore --max-filesize "$MAX_SIZE" --max-depth 2 -g '*.jsonl' \
-            -- "$token" "$PROJECTS" 2>/dev/null \
-        | while IFS= read -r f; do dirname "$f"; done | sort -u) || true
+rc=0
+matches=$(rg -l -F --no-ignore --max-filesize "$MAX_SIZE" --max-depth 2 -g '*.jsonl' \
+            -- "$token" "$PROJECTS" 2>/dev/null) || rc=$?
 
-if [ -z "$found" ]; then
+if [ -z "$matches" ] && [ "$rc" -gt 1 ]; then
+    echo "project dir: lookup failed (derived path $derived absent; rg exited $rc during the transcript sweep)" >&2
+    exit 1
+fi
+if [ -z "$matches" ]; then
     echo "project dir: none (derived path $derived absent; no transcript under $PROJECTS has $token)" >&2
     exit 1
 fi
 
+found=$(printf '%s\n' "$matches" | while IFS= read -r f; do dirname "$f"; done | sort -u)
 count=$(printf '%s\n' "$found" | wc -l | tr -d ' ')
 if [ "$count" -gt 1 ]; then
     echo "project dir: ambiguous ($count candidates)" >&2

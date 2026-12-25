@@ -50,10 +50,10 @@ def find_session_dir(allow_fallback=False):
     closed rather than export an arbitrary project's transcripts.
     """
     claude_dir = Path.home() / ".claude" / "projects"
-    # The directory name is the CWD path with / replaced by -
+    # The directory name is the CWD path with every non-alphanumeric replaced by -
     # e.g., /home/user -> -home-user
     cwd = os.getcwd()
-    encoded = cwd.replace("/", "-")
+    encoded = re.sub(r"[^A-Za-z0-9]", "-", cwd)
     session_dir = claude_dir / encoded
     if session_dir.exists():
         return session_dir, encoded

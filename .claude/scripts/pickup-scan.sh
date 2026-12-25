@@ -236,6 +236,8 @@ find "$SESSION_DIR" -maxdepth 2 -name "????-??-??.md" -type f 2>/dev/null | whil
     }
 
     # Count open loops — old format (- [ ] item) and new format (- item, plain bullets)
+    # A "None" bullet states there are no loops ("None of ..." is a real one).
+    in_loops && /^- (\[ \] )?[Nn]one([ \t\r]*$|\.|[ \t]+[-(]|[ \t]*(–|—))/ { next }
     in_loops && /^- \[ \]/ {
         loop_count++
         next

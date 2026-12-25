@@ -134,6 +134,15 @@ class RunClaimsTests(unittest.TestCase):
             "--ends-at", "tomorrow", "--claim", str(self.queue))
         self.assertEqual(bad.returncode, 2)
 
+    def test_release_of_an_unknown_run_fails_and_writes_nothing(self) -> None:
+        self.write_rows({"run_id": "abc", "claims": [str(self.queue)], "ends_at": "2026-11-03T10:00:00+10:00"})
+        before = self.registry.read_text(encoding="utf-8")
+        result = self.run_claims("release", "--run-id", "abd")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("abd", result.stderr)
+        self.assertEqual(self.registry.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.check().returncode, 3)
+
     def test_register_rejects_empty_claim(self) -> None:
         for claims in (("",), (str(self.queue), "")):
             with self.subTest(claims=claims):

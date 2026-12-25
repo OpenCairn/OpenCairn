@@ -1,5 +1,7 @@
 """A materialised panel brief must reach the API seat without double append."""
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import os
@@ -93,6 +95,27 @@ class PanelPacket(unittest.TestCase):
             self.assertNotEqual(0,r.returncode)
             self.assertIn('--unexpected',r.stderr)
             self.assertNotIn('prepared',r.stderr)
+
+    def test_unrecognised_option_is_never_sent_as_a_prompt(self):
+        for argv in (['--panel-reveiw', 'brief.md'], ['--source', 'brief.md']):
+            with self.subTest(argv=argv), patch.object(XAI, 'classify', return_value=('pong', {})) as send:
+                with self.assertRaises(SystemExit) as stop:
+                    XAI._main(argv)
+                self.assertIn(argv[0], str(stop.exception))
+                send.assert_not_called()
+
+    def test_help_prints_usage_without_a_request(self):
+        out = io.StringIO()
+        with patch.object(XAI, 'classify', return_value=('pong', {})) as send, contextlib.redirect_stdout(out):
+            self.assertEqual(0, XAI._main(['--help']))
+            send.assert_not_called()
+        self.assertIn('--panel-review', out.getvalue())
+
+    def test_plain_prompt_still_reaches_the_smoke_test(self):
+        with patch.object(XAI, 'classify', return_value=('pong', {})) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, XAI._main(['say', 'pong - please']))
+        self.assertEqual('say pong - please', send.call_args.args[0])
 
 
 if __name__ == '__main__':unittest.main()

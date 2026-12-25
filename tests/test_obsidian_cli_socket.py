@@ -157,6 +157,26 @@ class SocketClientTests(unittest.TestCase):
                 self.assert_request(server, ["help", "move"])
                 (self.runtime / ".obsidian-cli.sock").unlink()
 
+    def test_note_text_that_looks_like_an_error_is_not_a_failure(self):
+        reply = b"# Log\nError: disk full\n"
+        for args in (("read", "path=Log.md"), ("vault=Fixture name", "daily:read"),
+                     ("search:context", "query=disk")):
+            with self.subTest(args=args):
+                with SocketEndpoint(self.runtime, [reply]):
+                    result = self.run_client(*args)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, reply)
+                (self.runtime / ".obsidian-cli.sock").unlink()
+
+    def test_failed_note_read_is_still_an_error(self):
+        for reply in (b"Error: File not found\n", b"\n  Error: File not found\n",
+                      b"Command line interface is not enabled\n"):
+            with self.subTest(reply=reply):
+                with SocketEndpoint(self.runtime, [reply]):
+                    result = self.run_client("read", "path=Log.md")
+                self.assertEqual(result.returncode, 1)
+                (self.runtime / ".obsidian-cli.sock").unlink()
+
     def test_missing_socket_is_connection_failure(self):
         result = self.run_client("help", "move")
         self.assertEqual(result.returncode, 1)

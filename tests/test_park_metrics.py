@@ -8,6 +8,7 @@ import sys
 import os
 import stat
 from datetime import datetime, timezone, timedelta
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('metrics', Path(__file__).resolve().parents[1]/'.claude/scripts/park-metrics.py')
 m = importlib.util.module_from_spec(spec)
@@ -29,6 +30,13 @@ class MetricsTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("duplicate key", result.stderr)
                 self.assertEqual(path.read_text(), data)
+
+    def test_atomic_write_works_without_fchmod(self):
+        # os.fchmod is missing on Windows before Python 3.13.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(m.os, 'fchmod', create=True):
+            del m.os.fchmod
+            m.atomic(Path(tmp)/'runs.json', {'runs': []})
+            self.assertEqual(json.loads((Path(tmp)/'runs.json').read_text()), {'runs': []})
 
     def parse(self, events, harness='claude', raw=''):
         with tempfile.TemporaryDirectory() as tmp:

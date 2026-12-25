@@ -336,6 +336,38 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
             ),
         )
 
+    def test_rewrite_leaves_paths_that_only_share_the_old_prefix(self):
+        (self.vault / "06 Archive/OpenCairn").mkdir(parents=True)
+        line_start = self.vault / "03 Projects/LineStart.md"
+        line_start.write_bytes(
+            b"see 06 Archive/Claude/x.md\n"
+            b"06 Archive/Claude Sessions/old.md\n"
+            b"06 Archive\\Claude Sessions\\old.md\n"
+            b"06 Archive/Claude\n"
+        )
+
+        self.run_migrate("rewrite", self.vault)
+        self.assertEqual(
+            line_start.read_bytes(),
+            b"see 06 Archive/OpenCairn/x.md\n"
+            b"06 Archive/Claude Sessions/old.md\n"
+            b"06 Archive\\Claude Sessions\\old.md\n"
+            b"06 Archive/OpenCairn\n",
+        )
+
+    def test_end_of_file_rewrite_changes_only_the_last_line(self):
+        (self.vault / "06 Archive/OpenCairn").mkdir(parents=True)
+        end_of_file = self.vault / "03 Projects/EndOfFile.md"
+        end_of_file.write_bytes(
+            b"root=06 Archive/Claude Sessions\r\nroot=06 Archive/Claude"
+        )
+
+        self.run_migrate("rewrite", self.vault)
+        self.assertEqual(
+            end_of_file.read_bytes(),
+            b"root=06 Archive/Claude Sessions\r\nroot=06 Archive/OpenCairn",
+        )
+
     def test_non_utf8_extensionless_locator_is_consistently_reported(self):
         (self.vault / "06 Archive/OpenCairn").mkdir(parents=True)
         target = self.vault / "03 Projects/legacy-config"
@@ -834,6 +866,8 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 2,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": [],
                 "immutable_sha256": {},
             },
@@ -841,6 +875,8 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 1,
                 "migration": "different-migration",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": [],
                 "immutable_sha256": {},
             },
@@ -848,6 +884,8 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 1,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": "not-a-list",
                 "immutable_sha256": {},
             },
@@ -855,13 +893,17 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 1,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": [],
-                "immutable_sha256": {"example.md": "not-a-hash"},
+                "immutable_sha256": {"07 System/.Provenance/example.md": "not-a-hash"},
             },
             "absolute member path": {
                 "schema": 1,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": ["/etc/passwd"],
                 "immutable_sha256": {},
             },
@@ -869,6 +911,8 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 1,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": [],
                 "immutable_sha256": {"../outside": "a" * 64},
             },
@@ -876,9 +920,21 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 "schema": 1,
                 "migration": "archive-namespace-opencairn-v1",
                 "phase": "complete",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "completed_at": "2026-01-01T00:01:00+00:00",
                 "source_members": [],
                 "immutable_sha256": {"03 Projects/Example.md": "a" * 64},
             },
+        }
+        messages = {
+            "phase only": "unsupported schema",
+            "wrong schema": "unsupported schema",
+            "wrong migration": "wrong migration identifier",
+            "bad member inventory": "source_members must be a list",
+            "bad immutable hashes": "immutable_sha256 must map paths to SHA-256 hashes",
+            "absolute member path": "source_members contains an unsafe",
+            "escaping immutable path": "immutable_sha256 contains an unsafe",
+            "immutable path outside protected namespace": "outside protected namespaces",
         }
         for label, journal in cases.items():
             with self.subTest(label=label):
@@ -888,7 +944,7 @@ class ArchiveNamespaceMigrationTests(unittest.TestCase):
                 self.assertEqual(state["MIGRATION_JOURNAL_PHASE"], "invalid")
                 inspection = self.inspect()
                 self.assertEqual(inspection["journal_phase"], "invalid")
-                self.assertTrue(inspection["journal_error"])
+                self.assertIn(messages[label], inspection["journal_error"])
                 enforce = subprocess.run(
                     [*CHECK_COMMAND, "--enforce", str(self.vault)],
                     text=True,

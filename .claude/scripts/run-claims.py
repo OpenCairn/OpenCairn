@@ -161,6 +161,8 @@ def cmd_register(args) -> int:
 
 
 def cmd_release(args) -> int:
+    if args.run_id not in load(registry_path()):
+        raise ValueError(f"release: no run {args.run_id!r} in {registry_path()}")
     append({"run_id": args.run_id, "claims": [], "released": True, "at": stamp()})
     print(f"released {args.run_id}")
     return 0

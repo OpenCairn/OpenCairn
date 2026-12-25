@@ -33,9 +33,7 @@ LOCATOR_REPLACEMENTS = (
     (OLD_TOKEN + "\r\n", NEW_TOKEN + "\r\n"),
     (OLD_WINDOWS_TOKEN + "\r\n", NEW_WINDOWS_TOKEN + "\r\n"),
     (OLD_TOKEN + "\n", NEW_TOKEN + "\n"),
-    ("\n" + OLD_TOKEN, "\n" + NEW_TOKEN),
     (OLD_WINDOWS_TOKEN + "\n", NEW_WINDOWS_TOKEN + "\n"),
-    ("\n" + OLD_WINDOWS_TOKEN, "\n" + NEW_WINDOWS_TOKEN),
 )
 LOCATOR_PATTERN = re.compile(
     rf"(?:{re.escape(OLD_TOKEN)}(?=/|\r?$|[\"'\]\)\}}>,;:])|"
@@ -832,16 +830,15 @@ def rewrite(vault: Path) -> int:
         for old, new in ((OLD_TOKEN, NEW_TOKEN), (OLD_WINDOWS_TOKEN, NEW_WINDOWS_TOKEN)):
             if not text.endswith(old):
                 continue
-            line_start = text.rfind("\n") + 1
-            old_line = text[line_start:]
-            new_line = old_line[: -len(old)] + new
-            payload = f"{old_line}\n{SEP}\n{new_line}"
-            completed = run_locked_editor(vault, target, "--replace-all", payload)
+            # A literal replacement would also hit longer names sharing this prefix.
+            new_text = text[: -len(old)] + new
+            expected = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            completed = run_locked_editor(vault, target, "--replace-whole", new_text, expected)
             if completed.returncode != 0:
                 sys.stderr.write(completed.stderr.decode("utf-8", errors="replace"))
                 print(f"locked EOF rewrite failed: {relative}", file=sys.stderr)
                 return completed.returncode or 1
-            text = text.replace(old_line, new_line)
+            text = new_text
         if LOCATOR_PATTERN.search(text):
             print(
                 f"legacy locator remains after deterministic rewrite: {relative}",

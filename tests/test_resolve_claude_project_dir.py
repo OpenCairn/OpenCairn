@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).parents[1] / ".claude/scripts/resolve-claude-project-dir.sh"
@@ -192,6 +193,18 @@ class ResolveClaudeProjectDirTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("project dir: none (", result.stderr)
         self.assertNotIn("lookup failed", result.stderr)
+
+    @unittest.skipIf(shutil.which("rg") is None, "rg required for the sweep")
+    def test_failed_sweep_is_a_lookup_failure_not_a_confirmed_absence(self) -> None:
+        other = self.projects / "-home-user-repos-tool"
+        other.mkdir()
+        (other / "abc.jsonl").write_text('{"type":"user","cwd":"%s"}\n' % self.vault, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_SWEEP_MAX_FILESIZE": "50MB"}):  # not an rg size
+            result = run(self.vault, self.home, self.elsewhere)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("project dir: lookup failed (", result.stderr)
+        self.assertNotIn("project dir: none", result.stderr)
 
     def test_missing_rg_is_a_lookup_failure_not_a_confirmed_absence(self) -> None:
         (self.projects / "-home-user-unrelated").mkdir()

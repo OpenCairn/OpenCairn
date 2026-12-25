@@ -15,6 +15,7 @@ Usage:
   xai_client.py --panel-review BRIEF --source F   run a panel seat over inlined sources
                 [--source F ...] [--dry-run]
   xai_client.py --probe                           report availability without an API call
+  xai_client.py --help                            print this text without an API call
 
 Options:
   --prepare-panel FILE --source FILE --output FILE   freeze one shared packet (no API)
@@ -391,6 +392,10 @@ def panel_review(brief_path: str, source_paths: list[str], *,
 def _main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    if "--help" in argv or "-h" in argv:
+        print(__doc__)
+        return 0
+
     if "--probe" in argv:
         key, source = _resolve_key()
         if key:
@@ -455,6 +460,9 @@ def _main(argv: list[str]) -> int:
             sys.exit(str(e))
         return 0
 
+    unknown = [a for a in argv if a.startswith("--")]
+    if unknown:
+        sys.exit("unknown options: " + " ".join(unknown))
     q = " ".join(argv) or "Reply with the single word: pong"
     answer, m = classify(q, return_meta=True, dry_run=dry_run)
     print("ANSWER:", answer)

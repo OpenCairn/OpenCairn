@@ -156,6 +156,9 @@ def main():
         sys.exit(3)
 
     chunks = chunk(paragraphs(read(a.inp)), a.chunk_words)
+    if not chunks:
+        log(f"error: {a.inp} has no text to clean")
+        sys.exit(1)
     context = read(a.context) if a.context else ""
     if len(context) > CONTEXT_CAP:
         log(f"note: context truncated to its first {CONTEXT_CAP} of {len(context)} characters")

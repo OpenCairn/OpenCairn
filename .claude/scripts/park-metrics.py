@@ -239,7 +239,8 @@ def atomic(path, data):
         os.umask(mask)
         mode = 0o666 & ~mask
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.metrics-')
-    os.fchmod(fd, mode)
+    if hasattr(os, 'fchmod'):  # absent on Windows before Python 3.13
+        os.fchmod(fd, mode)
     try:
         with os.fdopen(fd, 'w') as out:
             json.dump(data, out, indent=2)

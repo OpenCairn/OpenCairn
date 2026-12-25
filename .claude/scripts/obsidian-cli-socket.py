@@ -176,7 +176,13 @@ def main(args):
     if not output.strip():
         print(EMPTY_RESPONSE, file=sys.stderr)
         return 75
-    if any(line.lstrip().startswith((b"Error:", b"Command line interface is not enabled")) for line in output.splitlines()):
+    lines = output.strip().splitlines()
+    # The protocol has no status, so an error line anywhere fails the command. Reads and
+    # searches print note text, which may hold such a line: there only the first line counts.
+    command = next((arg for arg in args if "=" not in arg), "").split(":")
+    if command[-1] == "read" or command[0] == "search":
+        lines = lines[:1]
+    if any(line.lstrip().startswith((b"Error:", b"Command line interface is not enabled")) for line in lines):
         return 1
     return 0
 
