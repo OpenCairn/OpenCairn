@@ -307,7 +307,7 @@ else
     # real sentence in a prose section.
     PLACEHOLDER=false
     case "$FIRST_NON_BLANK" in
-        None|None.|None\(*|'None ('*|None—*|'None —'*) PLACEHOLDER=true ;;
+        None|None.|None\(*|'None ('*|None—*|'None —'*|'None –'*|'None - '*) PLACEHOLDER=true ;;
         None[[:space:]]*) case "$SECTION_NAME" in 'Files Created'|'Files Updated'|'Files Deleted') PLACEHOLDER=true ;; esac ;;
     esac
 

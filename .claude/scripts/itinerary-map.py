@@ -438,13 +438,14 @@ def main():
             stops = kept
             if start and start["_src"] != "manual":
                 d = haversine_km(med, (start["lat"], start["lon"]))
+                # Kept: a hotel far from a day trip's stops is often right.
                 if d > args.max_spread_km:
-                    unresolved.append(start["name"] + " (start; wrong-city outlier — fix query)")
+                    unresolved.append(f"{start['name']} (start is {d:.0f} km from the stops — "
+                                      f"still on the map; check it is the right place)")
                     sys.stderr.write(
-                        f"  ! OUTLIER ({d:.0f} km from the day's median): start point "
-                        f"{start['name']} — dropped; fix the query or supply lat/lon "
-                        f"(--max-spread-km to tune)\n")
-                    start = None
+                        f"  ! WARNING: start point {start['name']} is {d:.0f} km from the "
+                        f"day's median — kept; if it is the wrong place, fix the query or "
+                        f"supply lat/lon\n")
         elif len(pts) == 2 and haversine_km(pts[0], pts[1]) > args.max_spread_km:
             sys.stderr.write(
                 f"  ! WARNING: the two resolved points are "

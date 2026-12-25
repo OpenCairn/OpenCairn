@@ -220,11 +220,22 @@ _extract_path() {
 # $VAULT_PATH to its vault-relative form, so the same file written two ways
 # compares equal. Only that exact root is stripped: another folder that shares
 # the vault's name holds different files.
+# The root's shell and resolved spellings count too: a symlinked vault, or C:\ and /c/
+# forms in Git Bash.
+VAULT_ROOTS=()
+if [ -n "${VAULT_PATH:-}" ]; then
+    VAULT_ROOTS=("${VAULT_PATH%/}")
+    if VAULT_PWD=$(cd "$VAULT_PATH" 2>/dev/null && pwd -L); then
+        VAULT_ROOTS+=("${VAULT_PWD%/}" "$(cd "$VAULT_PATH" && pwd -P)")
+    fi
+fi
 _norm_path() {
-    local p="$1" root="${VAULT_PATH:-}"
+    local p="$1" root
     # shellcheck disable=SC2088  # a literal "~/" pattern, not a tilde to expand
     case "$p" in "~/"*) p="$HOME/${p#\~/}" ;; esac
-    [ -z "$root" ] || p="${p#"${root%/}"/}"
+    for root in ${VAULT_ROOTS[@]+"${VAULT_ROOTS[@]}"}; do
+        case "$p" in "$root"/*) p="${p#"$root"/}"; break ;; esac
+    done
     printf '%s' "$p"
 }
 

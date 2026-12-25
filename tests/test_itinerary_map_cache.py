@@ -83,11 +83,11 @@ class WrongCityGuard(unittest.TestCase):
                 MAP.main()
             return err.getvalue(), (root / 'day-daysheet.md').read_text(encoding='utf-8')
 
-    def test_geocoded_start_in_another_city_is_reported_and_dropped(self):
+    def test_geocoded_start_far_from_the_stops_is_kept_with_a_warning(self):
         err, sheet = self.run_map({'name': 'Hostel'})
-        self.assertIn('OUTLIER', err)
-        self.assertNotIn('stops from Hostel', sheet)
-        self.assertIn('Hostel (start; wrong-city outlier', sheet)
+        self.assertIn('start point Hostel', err)
+        self.assertIn('stops from Hostel', sheet)
+        self.assertIn('Hostel (start is', sheet)
 
     def test_manual_start_is_trusted(self):
         err, sheet = self.run_map({'name': 'Hostel', 'lat': -30.0, 'lon': 100.0})

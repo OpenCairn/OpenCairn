@@ -249,6 +249,25 @@ class SessionHelperBoundaryTests(unittest.TestCase):
                 self.assertEqual(self.log.read_text(),
                                  "## Session 1 - First\n### Summary\nRepaired\n\n" + tail)
 
+    def test_append_replaces_a_dashed_none_placeholder(self):
+        for none in ("None - work completed.", "None \u2013 work completed", "None \u2014 work completed"):
+            with self.subTest(none=none):
+                self.log.write_text("## Session 1 - Fixture\n### Next Steps / Open Loops\n" + none + "\n\n### Pickup Context\nEnd\n")
+                self.assert_ok(self.run_helper("update-session-section.sh", "1", "Next Steps / Open Loops", body="- [ ] Task\n"))
+                self.assertNotIn("None", self.log.read_text())
+
+    def test_two_leaked_fences_do_not_hide_the_session_between_them(self):
+        first = "## Session 1 - First (9:00am)\n### Summary\n```\nleft open\n### Pickup Context\nEnd\n"
+        second = "## Session 2 - Second (10:15am)\n### Summary\n```\nleft open\n### Files Updated\n- two.md\n### Pickup Context\nEnd\n"
+        self.log.write_text(first + second)
+        self.assertEqual(self.run_helper("next-session-number.sh").stdout.strip(), "3")
+        self.assert_ok(self.run_helper("backfill-files-updated.sh", "2", body="new.md\n"))
+        self.assertIn("- two.md\n- new.md\n", self.log.read_text())
+        self.log.write_text(first + second)
+        self.assert_ok(self.run_helper("update-session-section.sh", "1", "Summary", "--replace", body="Repaired\n"))
+        self.assertEqual(self.log.read_text(), "## Session 1 - First (9:00am)\n### Summary\nRepaired\n\n"
+                         "### Pickup Context\nEnd\n" + second)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "relies on Linux's per-string argument limit")
     def test_failed_write_is_reported_and_leaves_no_temporary(self):
         text = "x" * 200000 + "\n"

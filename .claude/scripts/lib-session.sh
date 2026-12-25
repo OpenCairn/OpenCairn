@@ -34,7 +34,8 @@ _session_id() {
 # A fence closes only on its own marker, at least as long, with nothing after it.
 # When a fence is left open (at the end, or where another opens inside it) the
 # file is printed as it is: hiding real headings would let a section replacement
-# run on into the next session.
+# run on into the next session. Two open fences pair up and look closed, so a hidden
+# heading in the writer's own form (with its time) and next in sequence counts as open too.
 _mask_fences() {
     awk '
         { line[NR] = $0; sub(/\r$/, "") }
@@ -51,6 +52,11 @@ _mask_fences() {
                 else if (opener) leaked = 1
             }
             next
+        }
+        /^## Session [0-9]+/ {
+            split($0, word, " ")
+            if (!fence) { if (word[3] + 0 > last) last = word[3] + 0 }
+            else if (word[3] + 0 == last + 1 && /\([0-9][0-9]?:[0-9][0-9] ?[AaPp]?[Mm]?\)[ \t]*$/) leaked = 1
         }
         fence { hidden[NR] = 1 }
         END {

@@ -261,6 +261,17 @@ class BackfillBodyTests(unittest.TestCase):
             with self.subTest(same=same):
                 self.assert_skipped(before, '- ' + same + ' - edited\n', same)
 
+    def test_a_symlinked_vault_root_compares_equal_to_its_target(self):
+        real, link = self.root / 'Vault', self.root / 'link'
+        real.mkdir()
+        link.symlink_to(real)
+        before = '## Session 1 - Fixture\n### Files Updated\n- README.md - original\n\n### Notes\nKeep\n'
+        for root, row in ((link, real), (link, link), (real, real)):
+            with self.subTest(root=root.name, row=row.name):
+                self.env['VAULT_PATH'] = str(root)
+                same = str(row / 'README.md')
+                self.assert_skipped(before, '- ' + same + ' - edited\n', same)
+
     def test_crlf_paths_only_row_is_deduplicated(self):
         for section in ('Files Updated', 'Files Created'):
             with self.subTest(section=section):
