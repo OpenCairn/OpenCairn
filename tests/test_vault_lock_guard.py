@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +157,72 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied("find \"$VAULT_PATH/04 Areas\" -name 'T*' -exec rm {} +", 'find -exec rm')
         self.bash_denied("find -L \"$VAULT_PATH\" -name '*.tmp' -o -name '*.md' -delete")
 
+    def test_unquoted_globs_are_judged_by_what_they_match(self):
+        (self.vault / 'Notes/a.txt').write_text('x')
+        (self.vault / 'Notes/b.md').write_text('x')
+        nested = self.vault / 'Projects/deep/er'
+        nested.mkdir(parents=True)
+        (nested / 'c.md').write_text('x')
+        incoming = self.outside / 'incoming'
+        incoming.mkdir()
+        (incoming / 'a.txt').write_text('x')
+        (incoming / 'd.md').write_text('x')
+
+        self.bash_denied('mv "$VAULT_PATH/Notes/"* /tmp/x/', 'out of the vault', 'b.md')
+        self.bash_denied('mv "$VAULT_PATH/Notes/a.txt" "$VAULT_PATH/Notes/"?.* /tmp/x/', 'b.md')
+        self.bash_denied('mv "$VAULT_PATH/Notes/"[^a]* /tmp/x/', 'b.md')
+        self.bash_denied('mv "$VAULT_PATH"/Pro*/* /tmp/x/', 'out of the vault')
+        self.bash_denied('mv "$VAULT_PATH/Notes/"* "$VAULT_PATH/01 Now/"', '--move')
+        self.bash_denied('cd "$VAULT_PATH/Notes" && mv * /tmp/x/', 'out of the vault')
+        self.bash_denied('mv -t /tmp/x *', 'out of the vault', cwd=self.vault / 'Notes')
+        self.bash_denied('rm *', 'rm', cwd=self.vault / 'Notes')
+        self.bash_denied('mv "%s"/* /tmp/x/' % (self.base / 'alias/Notes'), 'out of the vault')
+        self.bash_denied('rm -rf "%s"/*' % self.base, 'rm')
+        self.bash_denied('mv "%s"/* "$VAULT_PATH/Notes/"' % incoming, 'locked-ingress.sh', 'd.md')
+        for copy in ('cp', 'install -m 644', 'rsync -a', 'scp'):
+            self.bash_denied('%s "%s"/* "$VAULT_PATH/Notes/"' % (copy, incoming), 'd.md')
+        self.bash_denied('rsync -a --remove-source-files "$VAULT_PATH/Notes/"* host:/srv/',
+                         'remove-source-files')
+        # Nothing matches yet, but an earlier command could create the files.
+        self.bash_denied('cp /tmp/none-here/*.md "$VAULT_PATH/Notes/"', 'cp')
+
+    def test_globs_that_change_no_note_pass(self):
+        (self.vault / 'Notes/a.txt').write_text('x')
+        (self.vault / 'Notes/b.md').write_text('x')
+        site = self.vault / 'Projects/site'
+        (site / 'css').mkdir(parents=True)
+        (site / 'app.js').write_text('x')
+        build = self.outside / 'build'
+        (build / 'docs').mkdir(parents=True)
+        (build / 'index.html').write_text('x')
+        (build / 'docs/readme.md').write_text('x')
+
+        # Inside quotes or after a backslash a glob character is an ordinary one.
+        for literal in ('"$VAULT_PATH/Notes/*"', "'%s/Notes/*'" % self.vault,
+                        '"$VAULT_PATH/Notes/"\\*'):
+            self.bash_passed('mv %s /tmp/x/' % literal)
+            self.bash_passed('rm %s' % literal)
+        self.bash_passed('mv "$VAULT_PATH/Notes/"*.txt /tmp/x/')
+        self.bash_passed('mv "$VAULT_PATH/Notes/"*.none /tmp/x/')
+        self.bash_passed('mv "$VAULT_PATH/Projects/site/"* /tmp/x/')
+        self.bash_passed('cd "$VAULT_PATH/Projects/site" && mv * /tmp/x/')
+        self.bash_passed('cp "$VAULT_PATH/Notes/"* /tmp/x/')
+        self.bash_passed('cp "%s"/* "$VAULT_PATH/Projects/site/"' % build)  # no -r: skips docs/
+        self.bash_passed('mv * /tmp/x/', cwd=build)
+        self.bash_passed('rm -rf *', cwd=build)
+        self.bash_passed('mv "%s"/* /tmp/x/' % build)
+        self.bash_passed('mv "$UNSET_THING"/* /tmp/x/')
+        self.bash_passed('rm -f "$VAULT_PATH/Notes/x.txt"$?')
+
+    def test_glob_over_a_large_folder_stays_fast(self):
+        big = self.vault / 'Projects/big'
+        big.mkdir(parents=True)
+        for i in range(20000):
+            (big / ('%05d.dat' % i)).touch()
+        started = time.monotonic()
+        self.bash_passed('mv "$VAULT_PATH/Projects/big/"* /tmp/x/')
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_folder_operations_that_spare_notes_pass(self):
         site = self.vault / 'Projects/site'
         site.mkdir(parents=True)
@@ -180,6 +247,22 @@ class VaultLockGuard(unittest.TestCase):
                          'Path(\'$VAULT_PATH/Notes/a.md\').write_text(\'x\')"', 'python code')
         self.bash_denied("python3 -I - <<'EOF'\nimport shutil\n"
                          "shutil.copy('/tmp/a.md', '%s/Notes/a.md')\nEOF" % self.vault)
+
+    def test_python_rename_and_replace_judge_the_destination(self):
+        for call in ("os.replace('/tmp/n.md', '%s/Notes/a.md')",
+                     "os.rename('/tmp/staged', '%s/Notes/a.md')",
+                     "os.replace(os.path.join('/tmp', 'n.md'), Path('%s/Notes/a.md'))"):
+            self.bash_denied('python3 -c "import os; %s"' % (call % self.vault), 'python code')
+        self.bash_denied("python3 - <<'EOF'\nimport os\np = 'Notes/a.md'\nos.replace(tmp, p)\nEOF",
+                         'python code', cwd=self.vault)
+
+        (self.vault / 'Notes/a.md').write_text('x')
+        for call in ("os.replace('/tmp/n.md', '/tmp/a.md')",
+                     "os.replace(os.path.join('/tmp', 'n.md'), '/tmp/a.md')",
+                     "os.replace('/tmp/n.js', '$VAULT_PATH/Notes/app.js')",
+                     "os.replace(tmp, os.path.join('$VAULT_PATH/Notes', 'app.js'))",
+                     "os.replace(tmp, Path('$VAULT_PATH/Notes') / 'app.js')"):
+            self.bash_passed('python3 -c "import os; %s"' % call, cwd=self.vault)
 
     def test_tracked_variables_directories_and_subshells(self):
         self.bash_denied('V="%s"; f="$V/Notes/a.md"; echo hi > "$f"' % self.vault)
@@ -237,6 +320,18 @@ class VaultLockGuard(unittest.TestCase):
         self.bash_denied('echo "$(printf $\'\\\')\'; %s)"' % rm, 'rm')
         self.bash_passed('echo "$( # %s\n)"' % rm)
         self.bash_passed('echo "$(case x in a) echo case;; esac)" > /tmp/out.md')
+
+    def test_commands_after_an_arithmetic_shift_are_still_read(self):
+        write = 'echo x > "$VAULT_PATH/Notes/a.md"'
+        self.bash_denied('(( x = 1 << 2 ))\n' + write)
+        self.bash_denied('(( x = 1 <<\n2 ))\n' + write)
+        self.bash_denied('if ((x<<=2)) then\n%s\nfi' % write)
+        self.bash_denied('for ((i=1; i<9; i=i<<1)) do %s\ndone' % write)
+        self.bash_denied('echo "$( ((x = 1 << 2))\n%s )"' % write)
+        self.bash_denied('(( x = $(%s; echo 1) << 2 ))' % write)
+        self.bash_denied('((cd /tmp; true); %s)' % write)
+        self.bash_denied("((cat <<'EOF'\ntext\nEOF\n); %s)" % write)
+        self.bash_passed("cat <<'EOF'\n(( x = 1 << 2 ))\n%s\nEOF" % write)
 
     def test_substitutions_inside_parameter_and_arithmetic_expansions(self):
         rm = 'rm "$VAULT_PATH/Notes/a.md"'

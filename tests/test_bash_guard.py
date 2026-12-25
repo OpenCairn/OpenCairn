@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / '.claude/scripts/bash-guard.py'
 
 
-def run_hook(command, tool='Bash'):
+def run_hook(command, tool='Bash', background=False):
     event = {'hook_event_name': 'PreToolUse', 'tool_name': tool,
-             'tool_input': {'command': command}, 'cwd': '/tmp'}
+             'tool_input': {'command': command, 'run_in_background': background}, 'cwd': '/tmp'}
     result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), text=True,
                             capture_output=True, timeout=20)
     assert result.returncode == 0 and result.stderr == '', result.stderr
@@ -168,6 +168,31 @@ class BashGuard(unittest.TestCase):
         self.passed("pkill -x -f 'uv cache clean' 2>/dev/null; pgrep -xf 'uv cache clean' && echo up")
         self.passed("if pgrep -f '[j]ob.py' >/dev/null; then echo up; fi")
         self.passed("pgrep -af 'job.py' | grep -v pgrep")
+
+    def test_pkill_signal_names_are_not_option_clusters(self):
+        # -STOP ends in P and -TSTP too; read as a cluster, -P swallows the -f that follows.
+        for signal in ('-STOP', '-TSTP', '-SIGSTOP', '-TERM', '-9'):
+            self.denied(f'pkill {signal} -f "server --port 8799"', 'matches its own shell')
+        self.passed('pkill -STOP -x worker')
+        self.passed('pkill -P 4321 worker')
+
+    def test_waiting_on_own_background_task_draws_a_note(self):
+        note = 'reports by itself'
+        out = '/tmp/claude-1000/project/session/tasks/b0abc123.output'
+        self.warned(f'sleep 60; tail -5 {out}', note)
+        self.warned(f'O={out}; for i in $(seq 50); do grep -q done $O && break; sleep 4; done; cat $O', note)
+        self.warned(f"timeout 500 bash -c 'until [ -s {out} ]; do sleep 4; done'; cat {out}", note)
+        self.warned(f'sleep 2m; cat {out}', note)
+
+    def test_ordinary_reads_and_waits_draw_no_note(self):
+        out = '/tmp/claude-1000/project/session/tasks/b0abc123.output'
+        self.passed(f'cat {out}')
+        self.passed(f'sleep 3; grep -o "http://127[^ ]*" {out} | head -1')
+        self.passed('sleep 60; tail -5 build.log')
+        self.passed('until [ -f done ]; do sleep 5; done')
+        self.passed(f"ssh host 'sleep 60'; cat {out}")
+        self.passed(f"cat > wait.sh <<'E'\nsleep 60; cat {out}\nE")
+        self.assertIsNone(run_hook(f'until [ -s {out} ]; do sleep 5; done; next-step', background=True))
 
     def test_rg_escaped_pipe_warns_only_when_alternation_was_meant(self):
         note = 'literal pipe'

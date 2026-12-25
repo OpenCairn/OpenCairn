@@ -30,10 +30,11 @@ class ParseError(ValueError):
 
 class Word:
     """One shell word: its unquoted text, plus any command substitutions inside it."""
-    __slots__ = ('text', 'quoted', 'subs', 'body')
+    __slots__ = ('text', 'quoted', 'subs', 'body', 'globs')
 
     def __init__(self):
         self.text, self.quoted, self.subs, self.body = '', False, [], None
+        self.globs = []  # offsets in text of the *, ? and [ that no quote or backslash covers
 
     def __repr__(self):
         return 'Word(%r)' % self.text
@@ -72,6 +73,40 @@ class Command:
 
 # Reserved words after which the next word is again a command name.
 COMMAND_STARTERS = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '{', '!', 'time'}
+
+
+def _arithmetic_end(s, i):
+    """s[i:] starts with ((. Return the index of the last ) of an arithmetic command, or None
+    when it is two subshells: as in bash, its inner ( must close with )). Inside one, << is
+    a shift, not a here-document."""
+    depth, j, n = 0, i, len(s)
+    try:
+        while j < n:
+            c = s[j]
+            if c == '\\':
+                j += 1
+            elif c == "'":
+                j = s.find("'", j + 1)
+                if j < 0:
+                    return None
+            elif c == '"':
+                j = _closing_double(s, j)
+            elif c == '`':
+                j = _closing_backtick(s, j)
+            elif s.startswith('${', j):
+                j = _closing_brace(s, j)
+            elif s.startswith('$(', j):
+                j = _closing_paren(s, j + 1)
+            elif c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+                if depth == 1:
+                    return j + 1 if s.startswith(')', j + 1) else None
+            j += 1
+    except ParseError:
+        pass
+    return None
 
 
 def _closing_paren(s, i):
@@ -154,6 +189,15 @@ def _closing_paren(s, i):
             # A nested substitution has comments and case patterns of its own.
             quoted, i = True, _closing_paren(s, i + 1) + 1
             continue
+        if s.startswith('((', i):
+            end = _arithmetic_end(s, i)
+            if end is not None:
+                if depth == 0:
+                    return end
+                end_word()
+                start = False
+                i = end + 1
+                continue
         if c in ';&|<>()':
             end_word()
             in_pattern = bool(cases) and cases[-1][1] == 'pattern' and cases[-1][0] == depth
@@ -426,6 +470,15 @@ def tokenize(s):
             w.text += s[i:j + 1]
             w.subs.append(s[i + 2:j])
             i = j + 1
+        elif s.startswith('((', i) and _arithmetic_end(s, i) is not None:
+            flush()
+            j = _arithmetic_end(s, i)
+            w = word()
+            w.text, w.quoted = s[i:j + 1], True
+            w.subs += _inner_subs(s, i + 2, j - 1)
+            flush()
+            tokens.append(Op(';'))  # a keyword may follow directly: for ((...)) do
+            i = j + 1
         elif c in ';&|()<>':
             fd = None
             if c in '<>' and cur is not None and not cur.quoted and cur.text.isdigit():
@@ -446,7 +499,10 @@ def tokenize(s):
                 pending.append((target, delim, op == '<<-'))
                 i = m.end()
         else:
-            word().text += c
+            w = word()
+            if c in '*?[' and s[i - 1:i] != '$':  # $* and $? are variables
+                w.globs.append(len(w.text))
+            w.text += c
             i += 1
     flush()
     return tokens

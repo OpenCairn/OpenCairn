@@ -68,7 +68,18 @@ if ! jq -e . "$SETTINGS" >/dev/null 2>&1; then
   exit 1
 fi
 
-TMP=$(mktemp "${SETTINGS}.tmp.XXXXXX")
+# Write through a symlinked settings.json (a dotfiles setup) instead of replacing the
+# link. A loop, because older macOS has no readlink -f.
+REAL_SETTINGS="$SETTINGS"
+while [ -L "$REAL_SETTINGS" ]; do
+  LINK=$(readlink "$REAL_SETTINGS")
+  case "$LINK" in
+    /*) REAL_SETTINGS="$LINK" ;;
+    *) REAL_SETTINGS="$(dirname "$REAL_SETTINGS")/$LINK" ;;
+  esac
+done
+
+TMP=$(mktemp "${REAL_SETTINGS}.tmp.XXXXXX")
 
 if [ "$MODE" = "add" ]; then
   jq --arg marker "$MARKER_CMD" --arg survey "$SURVEY_CMD" --arg mcp "$MCP_CMD" --argjson legacy "$LEGACY_HOOKS" '
@@ -131,7 +142,7 @@ fi
 BACKUP="${SETTINGS}.bak-$(date +%Y%m%d-%H%M%S)"
 cp -p "$SETTINGS" "$BACKUP"
 chmod 600 "$TMP"
-mv "$TMP" "$SETTINGS"
+mv "$TMP" "$REAL_SETTINGS"
 TMP=""
 
 echo "Updated $SETTINGS ($MODE). Backup: $BACKUP"

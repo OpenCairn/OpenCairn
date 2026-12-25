@@ -20,7 +20,9 @@ Warns (never blocks):
   - a CAS hash held in a variable assigned from a hash tool earlier in the same
     command: right for a scripted read-modify-write, wrong without the read;
   - other pgrep -f uses, for the same self-match reason;
-  - rg patterns containing \\|, which ripgrep reads as a literal pipe.
+  - rg patterns containing \\|, which ripgrep reads as a literal pipe;
+  - a foreground wait (a sleep of 15 s or more, or a loop that sleeps) in a command that
+    names a background task's output file: the harness reports when the task ends.
 
 Commands typed by the user in their own terminal never reach this hook, so
 instructions printed for the user are unaffected. Anything it cannot read
@@ -53,6 +55,8 @@ SSH_VALUE = {'-p', '-i', '-l', '-o', '-F', '-J', '-L', '-R', '-D', '-W', '-b', '
 PGREP_VALUE = {'-d', '--delimiter', '-g', '--pgroup', '-G', '--group', '-P', '--parent', '-s',
                '--session', '-t', '--terminal', '-u', '--euid', '-U', '--uid', '-F', '--pidfile',
                '--ns', '--nslist', '--signal', '-r', '--runstates', '--cgroup', '--queue'}
+# pkill's -SIGNAL word: -9, -STOP, -SIGTERM. Single capitals (-P, -G) are options.
+SIGNAL = re.compile(r'-(\d+|[A-Z][A-Z0-9+-]{2,})')
 GIT_GLOBAL_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
                     '--config-env', '--super-prefix'}
 WHOLE_TREE = {'.', './', ':/', ':', ':(top)', ':/:'}
@@ -77,6 +81,13 @@ WARN_HASH_VAR = ('Note: the hash passed to %s was computed earlier in this same 
                  'write time, and the stale-read check cannot fire.')
 WARN_RG = ('Note: in ripgrep, \\| matches a literal pipe character; use | (unescaped) for '
            'alternation.')
+
+WARN_TASK_WAIT = ('Note: this waits in the foreground on a background task\'s output file. The task '
+                  'reports by itself when it ends, so do other work or end the turn instead of '
+                  'polling. Waiting is right only for output from a task that keeps running, '
+                  'such as a server.')
+TASK_OUTPUT = re.compile(r'/tasks/[\w*?-]+\.output\b')
+LONG_WAIT = 15  # seconds; a shorter pause is a normal look at early output
 
 
 def git_findings(argv):
@@ -119,6 +130,9 @@ def pgrep_pattern(args):
         if a.startswith('--'):
             full = full or a == '--full'
             i += 2 if a in PGREP_VALUE else 1
+            continue
+        if SIGNAL.fullmatch(a):
+            i += 1
             continue
         if a.startswith('-') and len(a) > 1:
             flags, _, wants_next = sh.short_cluster(a, PGREP_VALUE)
@@ -258,6 +272,34 @@ def scan(command, whole, nested=False, depth=0, remote=False):
     return denies, warns
 
 
+def seconds(args):
+    units = {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}
+    found = [re.fullmatch(r'(\d+(?:\.\d+)?)([smhd]?)', a) for a in args]
+    return sum(float(m.group(1)) * units[m.group(2)] for m in found if m)
+
+
+def waits_on_task(command, depth=0):
+    """(names a task output file, waits) over the commands this shell runs itself."""
+    named = waits = False
+    if depth > 4:
+        return named, waits
+    loop = bool(LOOP.search(command))
+    for cmd in sh.commands(command, nested=depth > 0):
+        if isinstance(cmd, str):
+            continue
+        named = named or any(TASK_OUTPUT.search(w.text) for w in cmd.words)
+        argv = [w.text for w in sh.peel(cmd.words)[1]]
+        if not argv:
+            continue
+        prog = os.path.basename(argv[0])
+        if prog == 'sleep':
+            waits = waits or loop or seconds(argv[1:]) >= LONG_WAIT
+        elif prog in SHELLS and sh.shell_c_body(argv[1:], prog) is not None:
+            n, w = waits_on_task(sh.shell_c_body(argv[1:], prog), depth + 1)
+            named, waits = named or n, waits or w
+    return named, waits
+
+
 def check(event):
     if event.get('hook_event_name', 'PreToolUse') != 'PreToolUse' or event.get('tool_name') != 'Bash':
         return None
@@ -266,6 +308,9 @@ def check(event):
         return None
     try:
         denies, warns = scan(command, command)
+        if (not event['tool_input'].get('run_in_background') and TASK_OUTPUT.search(command)
+                and all(waits_on_task(command))):
+            warns.append(WARN_TASK_WAIT)
     except (sh.ParseError, RecursionError):
         return None
     unique = lambda items: list(dict.fromkeys(items))  # noqa: E731

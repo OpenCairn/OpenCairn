@@ -102,7 +102,8 @@ They exist because written rules alone did not stop these mistakes from recurrin
   name (`'^rsync'`), and `pgrep -f` used as a yes/no test (a loop or `if` condition, `-q`,
   output to `/dev/null`, `&&`/`||`), which is then always true, or inside a `bash -c` string or a
   multi-command `ssh` string. It adds a one-line note, never a refusal, for other `pgrep -f` uses and for `rg` patterns written
-  as `a\|b` (in ripgrep `\|` is a literal pipe). Commands printed for the user to run
+  as `a\|b` (in ripgrep `\|` is a literal pipe), and for a foreground wait on a background
+  task's output file, since the task reports by itself when it ends. Commands printed for the user to run
   themselves are not tool calls, so they are never checked.
 
 **Trade-offs to state plainly before enabling:** the guards read commands with a small

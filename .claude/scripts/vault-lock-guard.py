@@ -10,7 +10,7 @@ build output and binaries kept in the vault are written by their own tools.
     (their read-only operations pass);
   - Bash commands that change a note directly: output redirection, tee,
     sed -i, perl -i, cp/mv/install/rsync into the vault, mv or rm of a vault
-    file (glob patterns are expanded first), rsync --delete or
+    file (unquoted glob patterns are expanded first), rsync --delete or
     --remove-source-files on a vault folder, find -delete or -exec rm under
     the vault, truncate, and python code that writes a vault path.
 
@@ -86,6 +86,8 @@ UNKNOWN = '\x00'  # stands for the unknowable part of a path
 # the vault (site code, build output, binaries) are produced by their own tools.
 NOTE_SUFFIXES = ('.md', '.canvas', '.base')
 NOTE_SCAN_LIMIT = 5000  # entries examined when deciding whether a folder holds notes
+GLOB_FOLDER_LIMIT = 200  # matched folders examined per glob pattern
+GLOB_MARKS = {'*': '\x01', '?': '\x02', '[': '\x03'}  # unquoted glob characters, during expansion
 
 
 def is_note(target):
@@ -106,6 +108,16 @@ def is_note(target):
         if seen > NOTE_SCAN_LIMIT:
             return True  # too large to rule out; treat as holding notes
     return False
+
+
+def first_note(paths, folders):
+    """The first of paths that is a note or, with folders, a folder holding one."""
+    note = next((p for p in paths if p.lower().endswith(NOTE_SUFFIXES)), None)
+    if note or not folders:
+        return note
+    # Every folder is walked before the glob is cleared, so bound how many.
+    dirs = [p for p in paths if os.path.isdir(p)][:GLOB_FOLDER_LIMIT]
+    return next((d for d in dirs if is_note(d)), None)
 
 
 def find_spares_notes(expr):
@@ -212,6 +224,32 @@ class Scope:
         except (OSError, ValueError):
             return None
 
+    def glob(self, word, anywhere):
+        """What the shell expands word's unquoted glob characters to, as absolute paths.
+        Without anywhere, only the matches inside the vault, and None when the pattern
+        cannot reach it. None too when the pattern cannot be placed or matches nothing."""
+        chars = list(word.text)
+        for k in word.globs:
+            chars[k] = GLOB_MARKS[chars[k]]
+        text = ''.join(chars)
+        pattern = self.path(text)
+        if pattern is None or UNKNOWN in pattern:
+            return None
+        base = os.path.dirname(re.split('[\x01-\x03]', pattern, maxsplit=1)[0] + 'x')
+        roots = (self.vault, self.vault_real)
+        if not anywhere and not self.inside(base) and not any(
+                b == r or b in r.parents for b in (Path(base), self._real(base)) for r in roots):
+            return None  # spares ordinary commands a walk of folders far from the vault
+        pattern = glob.escape(pattern).replace('\x03^', '\x03!')
+        for char, mark in GLOB_MARKS.items():
+            pattern = pattern.replace(mark, char)
+        matches = sorted(glob.glob(pattern + '/' * text.endswith('/')))
+        if not matches or anywhere:
+            return matches or None
+        placed = {d: self.inside(d) for d in {os.path.dirname(m.rstrip('/')) for m in matches}}
+        return [m for m in matches
+                if placed[os.path.dirname(m.rstrip('/'))] or Path(m) in roots]
+
     def in_vault(self, text):
         return self.inside(self.path(text))
 
@@ -276,6 +314,13 @@ def python_writes(code, scope):
         found.append(judge(m.group(1)))
     for m in re.finditer(r'''\bos\.(?:remove|unlink|rename|replace)\(\s*([^),]+)''', code):
         found.append(judge(m.group(1)))
+    arg = r'''((?:'[^'\n]*'|"[^"\n]*"|\([^()]*\)|[^,()'"])+)'''
+    for m in re.finditer(r'''\bos\.(?:rename|replace)\(''' + arg + ',' + arg, code):
+        # judge() sees only the leading folder of a joined path, so a file name that ends
+        # the argument settles whether the destination can be a note.
+        name = re.search(r'''\.\w+(?=['"][\s)]*\Z)''', m.group(2))
+        if not name or name.group().lower() in NOTE_SUFFIXES:
+            found.append(judge(m.group(2)))
     return [f for f in found if f]
 
 
@@ -317,6 +362,21 @@ def command_findings(cmd, scope):
         if scope.inside(target):
             findings.append((kind, what, target))
 
+    globbed = {w.text: w for w in words[1:] if w.globs}
+
+    def expanded(operands, anywhere=False, folders=True):
+        """operands with each glob pattern replaced by the first note it matches, or dropped
+        when it matches only other files. One that matches nothing stays as typed, as in bash."""
+        out = []
+        for operand in operands:
+            matches = scope.glob(globbed[operand], anywhere) if operand in globbed else None
+            if matches is None:
+                out.append(operand)
+            else:
+                note = first_note(matches, folders)
+                out.extend([note] if note else [])
+        return out
+
     if prog in ('cp', 'install', 'rsync', 'scp', 'mv'):
         value = {'cp': CP_VALUE, 'mv': CP_VALUE, 'install': INSTALL_VALUE,
                  'rsync': RSYNC_VALUE, 'scp': {'-P', '-i', '-o', '-F', '-J', '-l', '-c', '-S'}}[prog]
@@ -344,7 +404,7 @@ def command_findings(cmd, scope):
             # wipe adds nothing for a copy check to see (an empty source, for one).
             if '--remove-source-files' in opts:
                 findings.extend(('delete', 'rsync --remove-source-files', scope.path(s))
-                                for s in sources if scope.in_vault(s))
+                                for s in expanded(sources) if scope.in_vault(s))
             if (any(o == '--del' or o.startswith('--delete') for o in opts)
                     and not remote.match(dest) and scope.in_vault(dest)):
                 findings.append(('delete', 'rsync --delete', scope.path(dest)))
@@ -354,8 +414,12 @@ def command_findings(cmd, scope):
         dest_path = scope.path(dest)
         dest_dir = (target_dir is not None or len(sources) > 1 or dest.endswith('/')
                     or (dest_path is not None and os.path.isdir(dest_path)))
+        if prog == 'mv' or dest_in:
+            recursive = prog == 'mv' or {'-r', '-R', '-a', '--recursive', '--archive'} & set(opts)
+            sources = expanded(sources, anywhere=dest_in, folders=bool(recursive))
         if prog == 'mv':
-            moved = [s for s in sources if scope.in_vault(s)]
+            moved = sorted((s for s in sources if scope.in_vault(s)),
+                           key=lambda s: not is_note(scope.path(s)))  # name a note first
             if moved and dest_in:
                 findings.append(('move', 'mv', scope.path(moved[0])))
             elif moved:
@@ -386,17 +450,9 @@ def command_findings(cmd, scope):
         for operand in sh.options_and_operands(args, TRUNCATE_VALUE)[1]:
             hit('text', 'truncate', operand)
     elif prog in ('rm', 'unlink', 'shred'):
-        for operand in sh.options_and_operands(args)[1]:
+        for operand in expanded(sh.options_and_operands(args)[1]):
             if re.fullmatch(r'\..+\.lock', os.path.basename(operand)):  # lock files, not notes
                 continue
-            target = scope.path(operand)
-            if target and UNKNOWN not in target and re.search(r'[*?[]', operand):
-                # The shell expands the pattern; judge what it matches, as rm will see it.
-                matches = [m for m in sorted(glob.glob(target)) if scope.inside(m)]
-                if matches:
-                    findings.append(('delete', prog, next((m for m in matches if is_note(m)),
-                                                          matches[0])))
-                    continue
             hit('delete', prog, operand)
     elif prog == 'find':
         roots, i = [], 0

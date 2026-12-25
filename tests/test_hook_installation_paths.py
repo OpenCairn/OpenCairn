@@ -62,6 +62,26 @@ class HookInstallation(unittest.TestCase):
             remaining=json.loads((cfg/'settings.json').read_text())['hooks']
             self.assertFalse(any(remaining.values()), remaining)
 
+    def test_symlinked_settings_stay_a_link_and_the_real_file_gets_the_hooks(self):
+        for wire in ['wire-skill-edit-hook.sh', 'wire-park-hooks.sh', 'wire-guard-hooks.sh']:
+            with self.subTest(wire=wire), tempfile.TemporaryDirectory() as d:
+                cfg = Path(d) / 'config'
+                dotfiles = Path(d) / 'dot files'
+                cfg.mkdir()
+                dotfiles.mkdir()
+                real = dotfiles / 'settings.json'
+                real.write_text('{}')
+                (dotfiles / 'link.json').symlink_to('settings.json')
+                settings = cfg / 'settings.json'
+                settings.symlink_to('../dot files/link.json')
+                r = subprocess.run([str(ROOT / '.claude/scripts' / wire)], env=fixture_env(d, cfg),
+                                   capture_output=True, text=True)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertTrue(settings.is_symlink())
+                self.assertTrue(json.loads(real.read_text()).get('hooks'))
+                self.assertEqual(['link.json', 'settings.json'],
+                                 sorted(p.name for p in dotfiles.iterdir()))
+
     def test_current_config_legacy_commands_migrate_without_duplicates_or_foreign_removal(self):
         with tempfile.TemporaryDirectory() as d:
             cfg=Path(d)/'cfg';cfg.mkdir()
