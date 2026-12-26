@@ -87,8 +87,11 @@ export VAULT_PATH="/path/to/your/obsidian/vault"
 git clone https://github.com/OpenCairn/OpenCairn.git "$VAULT_PATH"
 cd "$VAULT_PATH"
 git remote rename origin template
+git remote set-url --push template no-push
 chmod +x .claude/scripts/*.sh
 ```
+
+The `no-push` line stops your notes being pushed to the public template by mistake; updates still arrive.
 
 [Save `VAULT_PATH` in your shell configuration](docs/getting-started.md#keep-the-vault-path-between-sessions), then choose your agent below. You can also open this directory as a vault in Obsidian.
 
