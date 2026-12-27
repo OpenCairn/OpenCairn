@@ -186,6 +186,23 @@ class ConflictedCopyTests(unittest.TestCase):
                                  "--touched", "docs/pipe"], check=False, capture_output=True, text=True, timeout=30)
         self.assertEqual(len(self.lines(result, "PASS")), 1, result.stdout + result.stderr)
 
+    def test_a_copy_of_the_same_file_under_another_spelling_fails(self) -> None:
+        # Two names for one file, as on a filesystem that ignores letter case.
+        real = self.write("docs/Report.md")
+        os.link(real, self.vault / "docs/report.md")
+        copy = self.write(f"docs/Report.sync-conflict-{TODAY:%Y%m%d}-140501-ABCDEFG.md")
+        result = self.verify("--touched", "docs/report.md")
+        (line,) = self.lines(result, "FAIL")
+        self.assertIn(copy.name, line)
+        # A different file whose name differs only in case is not a match.
+        other = self.write("docs/Notes.md")
+        self.write("docs/notes.md", "another file\n")
+        self.write(f"docs/Notes.sync-conflict-{TODAY:%Y%m%d}-140501-ABCDEFG.md")
+        clean = subprocess.run([str(SCRIPT), str(self.vault), str(self.log), "1", "--touched", "docs/notes.md"],
+                               check=False, capture_output=True, text=True)
+        self.assertEqual(self.lines(clean, "FAIL"), [], clean.stdout)
+        self.assertTrue(other.exists())
+
     def test_a_checked_copy_passes_and_a_later_one_still_fails(self) -> None:
         day = f"{TODAY:%Y%m%d}"
         first = self.write(f"docs/Plan (draft) (Conflicted copy laptop {day}1405).md")

@@ -1166,6 +1166,12 @@ def split(name):
         name, markers = m[1] + m[3], markers + m[2]
     return name, markers
 
+def same_file(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
 def days(text):
     for m in DAY.finditer(text):
         try:
@@ -1193,8 +1199,13 @@ for folder, live_names in folders.values():
         continue
     for entry in entries:
         base, markers = split(entry)
-        if not markers or base not in live_names:
+        if not markers:
             continue
+        if base not in live_names:
+            # Another spelling of a touched file, as on a filesystem that ignores letter case.
+            base = next((n for n in live_names if same_file(os.path.join(folder, base), os.path.join(folder, n))), None)
+            if base is None:
+                continue
         live, copy = live_names[base], os.path.join(folder, entry)
         real = os.path.realpath(copy)
         if real in seen or not os.path.isfile(copy):
