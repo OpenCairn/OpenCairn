@@ -55,6 +55,10 @@ Lower `-n` on a busy machine. Transcript-extraction tests are skipped without `p
 
 Some commands are personal and not part of the template (e.g. `ralph.md`, `sync-template.md`). These live only in `~/.claude/commands/` and `/sync-template` skips them.
 
+### Personal add-ons
+
+To change how a template skill behaves on your machine without editing it (an edited copy shows up as diverged on every sync), put your additions in `${XDG_CONFIG_HOME:-$HOME/.config}/opencairn/skill-addons/<skill>.md`. A skill that carries a **Personal add-on** line reads that file first and lets it override the skill's own text. Add-on files sit outside the synced trees, so they are never copied to the template or published. To make another skill support add-ons, add the same line to it and to its Codex rendering, with that skill's name in the path.
+
 ### Codex Rendering Integrity
 
 `codex/render-map.json` records the Claude source and Codex rendering for every ported skill and shared support file. The files are deliberately rewritten for each harness rather than generated, so their recorded hashes are a review gate, not a claim that their text should match.

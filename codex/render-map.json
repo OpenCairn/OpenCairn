@@ -154,8 +154,8 @@
     "podcast-digest": {
       "source": ".claude/commands/podcast-digest.md",
       "render": "codex/skills/podcast-digest/SKILL.md",
-      "source_sha256": "1a65f87a16c1feb8c07292851c4bd072f5973161db9e7b2332f8817050c06eac",
-      "render_sha256": "ffce5157cf844f42235a0ed24d83cade5d8f638400134d21761dd7eba4e4abac"
+      "source_sha256": "3657d112f260fd243e00fec61f4b467e6d53c19cf8b3c7551c25b33cf970368f",
+      "render_sha256": "a8d6c6b6190ecaf90d19646eaf1ee70dc229edaab7eed1bb91201e56c8270935"
     },
     "provenance": {
       "source": ".claude/commands/provenance.md",
@@ -244,8 +244,8 @@
     "transcribecloud": {
       "source": ".claude/commands/transcribecloud.md",
       "render": "codex/skills/transcribecloud/SKILL.md",
-      "source_sha256": "85082a5ffd6e940fbc031a7985ec57798cc40cad86e9c96ac63929f8a0d28aa1",
-      "render_sha256": "5843edad68a7337ecca7b5ab61052c31f11a3bb78fe6661d4d4373eb120da538"
+      "source_sha256": "dc6200480658aeba3396800f3cf06d70e08b4feed28c954832219656c5c90fc1",
+      "render_sha256": "18738e3396d0ebb7598f85269706eb9b5402bf7e9fa09f82bdeffb223b8a2689"
     },
     "update": {
       "source": ".claude/commands/update.md",

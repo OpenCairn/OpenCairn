@@ -10,6 +10,8 @@ Batch transcribe audio or video files using WhisperX on a RunPod GPU instance. U
 - Batch of multiple files (5+)
 - User explicitly requests cloud/RunPod transcription
 
+**Personal add-on:** run `cat "${XDG_CONFIG_HOME:-$HOME/.config}/opencairn/skill-addons/transcribecloud.md" 2>/dev/null` before anything else. Any output is the user's own additions to this skill: follow them, and where they conflict with this file they win. No output means there is no add-on.
+
 ## Codex execution and authorisation
 
 Read supporting files relative to this skill directory. Resolve `VAULT_PATH` with `"${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/resolve-vault.sh"` before vault work; stop on failure. Every vault write uses `locked-edit.sh`, including transcript bodies and the batch index.

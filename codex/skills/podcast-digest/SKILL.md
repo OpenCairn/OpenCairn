@@ -9,6 +9,8 @@ Given a single episode URL, produce a written **digest** of an informational pod
 
 This skill adapts the Claude-side `transcribe` skill's WhisperX core for the transcription step (see *Transcription core* below) and inlines a scrape/duplicate-check/synthesis pattern of its own. The **local** transcription path is self-contained. The optional **cloud** path delegates to `$transcribecloud` only when that Codex skill is installed; otherwise it remains unavailable rather than pretending a Claude command is callable from Codex.
 
+**Personal add-on:** run `cat "${XDG_CONFIG_HOME:-$HOME/.config}/opencairn/skill-addons/podcast-digest.md" 2>/dev/null` before anything else. Any output is the user's own additions to this skill: follow them, and where they conflict with this file they win. No output means there is no add-on.
+
 ## When to use
 
 When the user pastes an episode URL (a show's episode page, a YouTube video, a Pocket Casts `pca.st` link, or a direct audio link) and wants the *content* rather than the listening experience. Triggers: "digest this", "digest this episode", "what's in this podcast", "summarise this talk/episode".

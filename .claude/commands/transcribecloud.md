@@ -10,6 +10,8 @@ Batch transcribe audio or video files using WhisperX on a RunPod GPU instance. U
 - Batch of multiple files (5+)
 - User explicitly requests cloud/RunPod transcription
 
+**Personal add-on:** run `cat "${XDG_CONFIG_HOME:-$HOME/.config}/opencairn/skill-addons/transcribecloud.md" 2>/dev/null` before anything else. Any output is the user's own additions to this skill: follow them, and where they conflict with this file they win. No output means there is no add-on.
+
 ## Arguments
 
 `$ARGUMENTS` — one or more of:
