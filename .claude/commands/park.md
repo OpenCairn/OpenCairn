@@ -257,7 +257,6 @@ EXCL=(-g '!**/06 Archive/**' -g '!**/07 System/.Provenance/**' -g '!**/.git/**'
 CMD=(rg --no-config --hidden --no-ignore --null -n -F -i "${EXCL[@]}" --max-filesize 2M)
 case "$MATCH_MODE" in fixed|phrase) ;; word) CMD+=(-w) ;; *) echo 'ERROR: invalid match mode' >&2; exit 2 ;; esac
 cd "$VAULT" || exit 2
-# Reject unsafe destinations before opening any of the three streams.
 python3 - "$VAULT" "$RAW_OUT" "$RAW_ERR" "$RAW_OUT.receipt" <<'PY_PATHS' || exit 2
 from pathlib import Path
 import sys
@@ -284,18 +283,19 @@ printf 'argv:'; printf ' %q' "${CMD[@]}"; printf '\ncwd: %s\n' "$PWD"
     "${CMD[@]}" >&3 2>&4 || RC=$?
     printf 'exit_status: %s\n' "$RC"
     scope=$(printf '%s\0' "$PWD" "${CMD[@]}" | sha256sum) || exit 2
+    base=$(printf '%s\0' "$PWD" "${CMD[@]:0:${#CMD[@]}-2}" "${CMD[@]:(-1)}" | sha256sum) || exit 2
     out=$(sha256sum < "$RAW_OUT") || exit 2
     err=$(sha256sum < "$RAW_ERR") || exit 2
     count=$(wc -l < "$RAW_OUT") || exit 2
     printf '%s  %s\n%s  %s\nrecords: %d\n' "${out%% *}" "$RAW_OUT" "${err%% *}" "$RAW_ERR" "$count"
-    printf 'phase: %s\nmatch_mode: %s\nexit_status: %s\nscope_sha256: %s\nstdout_sha256: %s\nstderr_sha256: %s\nrecords: %d\nneedle: %s\n' \
-        "${SEARCH_PHASE:-initial}" "$MATCH_MODE" "$RC" "${scope%% *}" "${out%% *}" "${err%% *}" "$count" "$NEEDLE" >&5 || exit 2
+    printf 'phase: %s\nmatch_mode: %s\nexit_status: %s\nscope_sha256: %s\ncommand_sha256: %s\nstdout_sha256: %s\nstderr_sha256: %s\nrecords: %d\nneedle: %s\n' \
+        "${SEARCH_PHASE:-initial}" "$MATCH_MODE" "$RC" "${scope%% *}" "${base%% *}" "${out%% *}" "${err%% *}" "$count" "$NEEDLE" >&5 || exit 2
     [ "$RC" -le 1 ] || exit "$RC"
 ) || exit $?
 ```
 <!-- END LIVE SEARCH -->
 
-Keep `$RAW_OUT.receipt` beside stdout. Its scope digest covers the NUL-delimited cwd and complete argv. Each LF-terminated hit is `path<NUL>line:text`. Preserve CR and colons. LF in names and binary notices need a separate check.
+Keep `$RAW_OUT.receipt` beside stdout. `scope_sha256` covers cwd/argv; `command_sha256` omits the needle. Each LF-terminated hit is `path<NUL>line:text`. Preserve CR and colons. LF in names and binary notices need a separate check.
 
 Exactly one final `.` is the search root; punctuation is never appended to argv. Exit 0 means hits and 1 checked-no-match; a higher status voids that needle's hits. Give long jobs the harness maximum timeout; retain their actual handle/deadline and rerun a failed needle with an explicitly scoped boundary, never kill by pattern. A batch of literal needles may share one background job only with unchanged exclusions, complete per-needle outputs/statuses and initial/final accounting; one aggregate status/count is insufficient.
 

@@ -531,7 +531,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                 for stream, suffix in [('stdout', 'out'), ('stderr', 'err')]:
                     raw = (receipts/f'{tag}.{suffix}').read_bytes()
                     self.assertIn(f'{stream}_sha256: {hashlib.sha256(raw).hexdigest()}\n', side)
-                self.assertRegex(side, r'scope_sha256: [0-9a-f]{64}\n')
+                self.assertRegex(side, r'\nscope_sha256: [0-9a-f]{64}\ncommand_sha256: [0-9a-f]{64}\n')
                 return ''.join(line for line in side.splitlines(keepends=True)
                                if line.startswith(('phase:', 'match_mode:', 'exit_status:', 'needle:')))
 
@@ -617,7 +617,7 @@ class CloseoutSnippetTests(unittest.TestCase):
             (config/'.session-state').mkdir(parents=True)
             (config/'.session-state/root-id.tsv').write_text('2026-01-01T00:00:00Z\tWrite\t/fixture/note.md\tmain\n')
             env = os.environ.copy()
-            for name in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+            for name in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID'):
                 env.pop(name, None)
             env.update(HOME=str(home), VAULT_PATH=str(vault), CLAUDE_CONFIG_DIR=str(config))
             receipt = root/'preflight.json'
@@ -1232,6 +1232,21 @@ class SearchComparisonTests(unittest.TestCase):
         self.compare(initial, self.search('cwd', needle='absent', root=other), 2)
         self.compare(initial, initial, 2)
         self.compare(initial, (final[0], initial[1], final[2]), 2)
+
+    def test_command_digest_ignores_only_the_needle(self):
+        def digest(tag, **kwargs):
+            return re.search(rb'command_sha256: (\w+)', self.search(tag, **kwargs)[2].read_bytes())[1]
+        first = digest('initial', phase='initial')
+        self.assertEqual(first, digest('capitals', needle='cABLE'))
+        (self.root/'vault/sub').mkdir()
+        changes = {'folder': ('"$NEEDLE" .)', '"$NEEDLE" ./sub)'), 'parent': ('"$NEEDLE" .)', '"$NEEDLE" ..)'),
+                   'exclusion': ("      -g '!*.lock'", "      -g '!sub/**' -g '!*.lock'"),
+                   'lifted': (" -g '!*.csv'", ''), 'size': ('2M)', '1M)'), 'cwd': ('cd "$VAULT"', 'cd "$VAULT/sub"')}
+        for tag, (old, new) in changes.items():
+            with self.subTest(change=tag):
+                self.assertEqual(self.script.count(old), 1)
+                self.assertNotEqual(first, digest(tag, script=self.script.replace(old, new)))
+        self.assertNotEqual(first, digest('word', mode='word'))
 
     def test_incomplete_or_failed_evidence(self):
         initial = self.search('initial', 'initial')

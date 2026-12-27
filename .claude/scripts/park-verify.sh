@@ -2,7 +2,7 @@
 # park-verify.sh - mechanical post-park verification for /park
 #
 # Usage: park-verify.sh <vault> <session-log> <N> [--ident STR]... [--touched PATH]...
-#                       [--search-receipts DIR]...
+#                       [--search-receipts DIR]... [--conflict-checked PATH]...
 #   --ident    a distinctive substring per item/identifier the session completed
 #              (matched fixed-string, case-insensitive, against unchecked "- [ ]" lines).
 #              Must be distinctive: a bare number under ~4 digits matches digit runs
@@ -20,6 +20,8 @@
 #              retain Files-list coverage but never inspect/print its contents
 #   --search-receipts DIR  directory (searched recursively, repeatable) holding
 #              only this park's LIVE SEARCH receipts; enables the searches check
+#   --conflict-checked PATH  a sync conflicted copy already compared with its live
+#              file (repeatable); the conflicts check then reports it as INFO
 #
 # Paths (<session-log> and --touched) may be absolute, ~-prefixed, or relative to
 # <vault> - all three are normalised on entry.
@@ -80,9 +82,24 @@
 #               after the path, in any Files list) whose path is not on disk
 #               is neither a REVIEW nor a FAIL: it prints
 #               "INFO backfill: row annotated (deleted|remote) not compared: <path>"
+#   conflicts   a sync conflicted copy beside the session log or a --touched file
+#               ("name.sync-conflict-<YYYYMMDD>-<HHMMSS>[-<device>].ext", "name
+#               (Conflicted copy ...).ext" or "name (<who>'s conflicted copy
+#               ...).ext", the last two in any capitals) is a FAIL: sync may
+#               have dropped the session's edit from the live file. It is INFO, not FAIL, when --conflict-checked
+#               names it, or when both the date in its name and its modification
+#               date are over 7 days before the log's date (today if the log's
+#               name has none). A copy without a date in its name is never old.
+#               Nonlocal, reference and remote paths are not looked at
 #   searches    only with --search-receipts: the LIVE SEARCH block writes a
 #               "<RAW_OUT>.receipt" beside each raw output. This presence check
-#               also requires each successful initial scope digest in a usable final.
+#               also requires each successful initial scope digest in a usable final:
+#               a digest cannot tell a wider search from a narrower one, so only a
+#               repeat of the same command counts. The digest covers the needle, so
+#               a final typed in other capitals counts when command_sha256 (folder
+#               and command without the needle) is equal in both receipts. Without
+#               that field on both sides it does not count.
+#               Any number of final receipts may stand side by side.
 #               Step 8 uses park-search-compare.py for content.
 #               Every (needle, match mode)
 #               recorded under the given directories needs a receipt with
@@ -91,14 +108,17 @@
 #               re-run, a missing directory, a directory without receipts and
 #               a malformed receipt are each FAIL. Needles compare
 #               case-insensitively, as the search does. The check cannot see a
-#               needle that was never searched: enumeration stays with the caller
+#               needle that was never searched: enumeration stays with the caller.
+#               Beside each raw output it writes a bounded "<RAW_OUT>.readable.txt"
+#               for reviewers who cannot open the raw bytes, and names it on an
+#               "INFO readable copy" line. Raw outputs and receipts never change
 #
 # Output: "PASS|FAIL|REVIEW|INFO|N/A <check>: <detail>" lines, then "RESULT: PASS|REVIEW|FAIL".
 # INFO lines are informational and never affect the verdict.
 # Exit 1 if any FAIL, else 0 (REVIEW lines need caller triage but are not failures).
 set -euo pipefail
 
-usage() { echo "Usage: $0 <vault> <session-log> <N> [--ident STR]... [--touched PATH]... [--search-receipts DIR]..." >&2; exit 1; }
+usage() { echo "Usage: $0 <vault> <session-log> <N> [--ident STR]... [--touched PATH]... [--search-receipts DIR]... [--conflict-checked PATH]..." >&2; exit 1; }
 [ $# -ge 3 ] || usage
 VAULT="$1"; LOG="$2"; N="$3"; shift 3
 case "$N" in ''|*[!0-9]*) usage ;; esac
@@ -129,7 +149,7 @@ norm_path() {
 LOG="$(norm_path "$LOG")"
 [ -f "$LOG" ] || { echo "ERROR: session log not found: $LOG" >&2; exit 1; }
 
-IDENTS=(); TOUCHED=(); REFERENCES=(); REFERENCE_HASHES=(); NONLOCAL=(); SEARCH_DIRS=()
+IDENTS=(); TOUCHED=(); REFERENCES=(); REFERENCE_HASHES=(); NONLOCAL=(); SEARCH_DIRS=(); CONFLICTS_CHECKED=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --ident)   [ $# -ge 2 ] || usage; IDENTS+=("$2"); shift 2 ;;
@@ -137,6 +157,7 @@ while [ $# -gt 0 ]; do
         --reference) [ $# -ge 3 ] || usage; REFERENCES+=("$(norm_path "$2")"); REFERENCE_HASHES+=("$3"); shift 3 ;;
         --nonlocal) [ $# -ge 2 ] || usage; NONLOCAL+=("$(norm_path "$2")"); shift 2 ;;
         --search-receipts) [ $# -ge 2 ] || usage; SEARCH_DIRS+=("$(norm_path "$2")"); shift 2 ;;
+        --conflict-checked) [ $# -ge 2 ] || usage; CONFLICTS_CHECKED+=("$(norm_path "$2")"); shift 2 ;;
         *) usage ;;
     esac
 done
@@ -1098,6 +1119,111 @@ for t in "${TOUCHED[@]:-}"; do
     [ -n "$SKIP_REASON" ] && pass touched "existence-only ($SKIP_REASON): $(show_path "$t")"
 done
 
+# --- sync conflicted copies --------------------------------------------------
+CONFLICT_TARGETS=("$LOG")
+for t in "${TOUCHED[@]:-}"; do
+    [ -n "$t" ] && [ "$t" != "$LOG" ] || continue
+    is_nonlocal "$t" && continue
+    is_reference "$t" && continue
+    # A pipe or device is never a synced note, and reading one can block.
+    if [ -e "$t" ] && [ ! -f "$t" ]; then continue; fi
+    content_skip_reason "$t" || true
+    case "$SKIP_REASON" in remote\ *|"row annotated (remote)") continue ;; esac
+    CONFLICT_TARGETS+=("$t")
+done
+# With no candidate name beside any target there is nothing to compare, and the
+# verdict does not depend on python3. A symlinked target or a folder that cannot
+# be listed goes to the full check.
+CONFLICT_CANDIDATES=0
+declare -A CONFLICT_FOLDERS=()
+for t in "${CONFLICT_TARGETS[@]}"; do
+    if [ -L "$t" ]; then CONFLICT_CANDIDATES=1; break; fi
+    folder=$(dirname -- "$t")
+    [ -d "$folder" ] && [ -z "${CONFLICT_FOLDERS[$folder]+x}" ] || continue
+    CONFLICT_FOLDERS[$folder]=1
+    # The C locale keeps the match bytewise, so an undecodable name cannot hide a copy;
+    # -H looks inside a folder that is itself a symlink.
+    if ! hit=$(LC_ALL=C find -H "$folder" -maxdepth 1 \( -name '*.sync-conflict-*' -o -iname '*conflicted copy*' \) -print -quit 2>/dev/null) || [ -n "$hit" ]; then
+        CONFLICT_CANDIDATES=1
+        break
+    fi
+done
+if [ "$CONFLICT_CANDIDATES" -eq 0 ]; then
+    pass conflicts "no new sync conflicted copy beside the session log or a touched file"
+elif CONFLICT_LINES=$(python3 -c 'import os, re, sys
+from datetime import date, datetime, timedelta
+# Only the forms sync tools write. Every name matched here must also match the shell filter above.
+SYNCTHING = re.compile(r"(.+)(\.sync-conflict-\d{8}-\d{6}(?:-[A-Z0-9]+)?)((?:\..*)?)", re.S | re.A)
+TEXT = r"(?:[^()]|\([^()]*\))*"   # may hold one level of brackets, as in "phone (2)"
+OBSIDIAN = re.compile(r"(.+) (\((?:" + TEXT + "[\x27\u2019]s? )?conflicted copy(?: " + TEXT + r")?\))((?:\.[^()]*)?)",
+                      re.S | re.I | re.A)
+DAY = re.compile(r"(20\d\d)-?(\d\d)-?(\d\d)")
+
+def split(name):
+    # Live name and conflict marker(s); a copy of a copy leads back to the same live file.
+    markers = ""
+    while m := SYNCTHING.fullmatch(name) or OBSIDIAN.fullmatch(name):
+        name, markers = m[1] + m[3], markers + m[2]
+    return name, markers
+
+def days(text):
+    for m in DAY.finditer(text):
+        try:
+            yield date(*map(int, m.groups()))
+        except ValueError:
+            pass
+
+count = int(sys.argv[1])
+checked = {os.path.realpath(p) for p in sys.argv[2:2 + count]}
+targets = sys.argv[2 + count:]
+cutoff = min(days(os.path.basename(targets[0])), default=date.today()) - timedelta(days=7)
+lines, seen, folders = [], set(), {}
+paths = targets + [os.path.realpath(t) for t in targets if os.path.islink(t)]
+real_folders = {folder: os.path.realpath(folder) for folder in {os.path.dirname(p) for p in paths}}
+for path in paths:
+    folder, name = os.path.split(path)
+    folders.setdefault(real_folders[folder], (folder, {}))[1].setdefault(name, path)
+for folder, live_names in folders.values():
+    try:
+        entries = sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        continue
+    except OSError as exc:
+        lines.append("REVIEW conflicts: cannot list %s: %s" % (folder, exc.strerror))
+        continue
+    for entry in entries:
+        base, markers = split(entry)
+        if not markers or base not in live_names:
+            continue
+        live, copy = live_names[base], os.path.join(folder, entry)
+        real = os.path.realpath(copy)
+        if real in seen or not os.path.isfile(copy):
+            continue
+        seen.add(real)
+        stamps = list(days(markers))
+        written = datetime.fromtimestamp(os.stat(copy).st_mtime).date()
+        if real in checked:
+            lines.append("INFO conflicts: copy already compared: " + copy)
+        elif stamps and max(*stamps, written) < cutoff:
+            lines.append("INFO conflicts: copy older than this session, not counted: " + copy)
+        else:
+            lines.append("FAIL conflicts: possible lost edit in %s: compare it with the live file %s and restore "
+                         "anything missing, then rerun with --conflict-checked and that path" % (copy, live))
+if all(line.startswith("INFO ") for line in lines):
+    lines.append("PASS conflicts: no new sync conflicted copy beside the session log or a touched file")
+sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "backslashreplace"))' \
+    "${#CONFLICTS_CHECKED[@]}" ${CONFLICTS_CHECKED[@]+"${CONFLICTS_CHECKED[@]}"} "${CONFLICT_TARGETS[@]}"); then
+    while IFS= read -r line; do
+        echo "$line"
+        case "$line" in
+            FAIL\ *)   FAILS=$((FAILS+1)) ;;
+            REVIEW\ *) REVIEWS=$((REVIEWS+1)) ;;
+        esac
+    done <<< "$CONFLICT_LINES"
+else
+    fail conflicts "check could not run"
+fi
+
 # --- separator tokens --------------------------------------------------------
 SEP_TARGETS=("$LOG" "$VAULT/01 Now/This Week.md" "$VAULT/01 Now/Tickler.md")
 for t in "${TOUCHED[@]:-}"; do [ -n "$t" ] && SEP_TARGETS+=("$t"); done
@@ -1307,6 +1433,7 @@ from pathlib import Path
 SUFFIX = ".receipt"
 LEGACY = {"phase", "match_mode", "exit_status"}
 EXTENDED = LEGACY | {"scope_sha256", "stdout_sha256", "stderr_sha256", "records"}
+CURRENT = EXTENDED | {"command_sha256"}
 
 def parse_header(head):
     # Each header value is a single token. Content integrity belongs to park-search-compare.py.
@@ -1316,10 +1443,10 @@ def parse_header(head):
         if not sep or key in fields or not re.fullmatch(r"[^\s:\0]+", value):
             return None
         fields[key] = value
-    return fields if fields.keys() in (LEGACY, EXTENDED) else None
+    return fields if fields.keys() in (LEGACY, EXTENDED, CURRENT) else None
 
 needles, problems = {}, []
-initial, final = set(), set()
+initial, final = {}, {}
 for arg in sys.argv[1:]:
     root = Path(arg)
     if not root.is_dir():
@@ -1341,22 +1468,30 @@ for arg in sys.argv[1:]:
         key = (needle.casefold(), fields["match_mode"])
         entry = needles.setdefault(key, [needle, False])
         if "scope_sha256" in fields:
-            scope = fields["scope_sha256"]
-            if not re.fullmatch(r"[0-9a-f]{64}", scope):
+            scope, command = fields["scope_sha256"], fields.get("command_sha256")
+            if not all(re.fullmatch(r"[0-9a-f]{64}", d) for d in (scope, command) if d is not None):
                 problems.append("malformed search scope: " + str(path))
             elif usable:
-                final.add((key, scope))
+                final.setdefault(key, []).append((scope, needle, command))
             elif fields["phase"] == "initial" and fields["exit_status"] in ("0", "1"):
-                initial.add((key, scope))
+                initial.setdefault((key, scope), []).append((needle, command))
         entry[1] = entry[1] or usable
 lines = ["FAIL searches: " + problem for problem in problems]
 lines += ["FAIL searches: no final receipt with exit status 0 or 1 for needle %s [%s]"
           % (json.dumps(needle, ensure_ascii=False), mode)
           for (_, mode), (needle, usable) in sorted(needles.items()) if not usable]
-for key, scope in sorted(initial - final):
-    needle, usable = needles[key]
-    if usable:
-        lines.append("FAIL searches: no usable final with scope %s for needle %s [%s]"
+ASCII_LOWER = {c: c + 32 for c in range(65, 91)}
+for (key, scope), searches in sorted(initial.items()):
+    finals = final.get(key, [])
+    if not needles[key][1] or any(scope == other for other, _, _ in finals):
+        continue
+    for needle, command in searches:
+        # ASCII capitals only: lower() and casefold() equate strings the search keeps apart.
+        if command and any(command == other and needle.translate(ASCII_LOWER) == typed.translate(ASCII_LOWER)
+                           for _, typed, other in finals):
+            continue
+        lines.append("FAIL searches: no usable final with scope %s for needle %s [%s]; "
+                     "repeat the first search unchanged, capitals included"
                      % (scope, json.dumps(needle, ensure_ascii=False), key[1]))
 if not lines:
     lines = ["PASS searches: %d searched needle(s) each have a final receipt" % len(needles)]
@@ -1367,6 +1502,16 @@ sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "backslashrepl
         done <<< "$SEARCH_LINES"
     else
         fail searches "receipt check could not run"
+    fi
+    if COPY_LINES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/park-search-compare.py" --readable "${SEARCH_DIRS[@]}"); then
+        while IFS= read -r line; do
+            [ -n "$line" ] && echo "$line"
+            case "$line" in REVIEW\ *) REVIEWS=$((REVIEWS+1)) ;; esac
+        done <<< "$COPY_LINES"
+        # A companion that prints nothing wrote no copy; say so.
+        [ -n "$COPY_LINES" ] || review "readable copy" "park-search-compare.py reported none"
+    else
+        review "readable copy" "park-search-compare.py could not write them"
     fi
 fi
 

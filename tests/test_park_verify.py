@@ -400,18 +400,17 @@ class ParkVerifyTests(unittest.TestCase):
 
     def test_root_path_none_and_session_log_reverse_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            vault = Path(tmp)
+            vault = Path(tmp) / "vault"
             (vault / "01 Now").mkdir(parents=True)
             (vault / "01 Now/This Week.md").write_text("# This Week\n", encoding="utf-8")
             (vault / "01 Now/Tickler.md").write_text("# Tickler\n", encoding="utf-8")
             log = vault / "06 Archive/OpenCairn/Session Logs/2026-08-16.md"
             log.parent.mkdir(parents=True)
 
-            with tempfile.NamedTemporaryFile(
-                dir="/tmp", prefix="opencairn-park-verify-", delete=False
-            ) as handle:
-                root_file = Path(handle.name)
-            self.addCleanup(root_file.unlink, missing_ok=True)
+            root_file = Path(tmp) / "root-level"
+            root_file.touch()
+            # A path directly under "/" once became "//name"; a deleted row needs no file there.
+            gone = "/opencairn-park-verify-absent"
 
             relative_log = log.relative_to(vault)
             log.write_text(
@@ -425,6 +424,8 @@ class ParkVerifyTests(unittest.TestCase):
                         "### Files Updated",
                         f"- {root_file} - root-level artefact",
                         f"- {relative_log} - session record",
+                        "### Files Deleted",
+                        f"- `{gone}` - removed",
                         "### Pickup Context",
                         "**For next session:** None",
                         "**Project:** None",
@@ -443,6 +444,8 @@ class ParkVerifyTests(unittest.TestCase):
                     "--touched",
                     str(root_file),
                     "--touched",
+                    gone,
+                    "--touched",
                     str(log),
                 ],
                 check=False,
@@ -452,7 +455,8 @@ class ParkVerifyTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("RESULT: PASS", result.stdout)
-            self.assertNotIn("//tmp/", result.stdout)
+            self.assertNotIn("/" + str(root_file), result.stdout)
+            self.assertNotIn("/" + gone, result.stdout)
             self.assertNotIn("--touched None", result.stdout)
 
     def test_verbatim_transcript_export_skips_separator_and_lint_checks(self) -> None:
@@ -1445,6 +1449,130 @@ class SearchReceiptTests(unittest.TestCase):
         result = self.run_receipts()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.searches(result), ["PASS searches: 1 searched needle(s) each have a final receipt"])
+
+    def capture(self, name: str, needle: str, phase: str, scope: str = "whole", hits=(), command: bool = True) -> Path:
+        """An extended receipt; as in the search block, only the scope digest covers the needle."""
+        raw = "".join("./%s\0%d:%s\n" % hit for hit in hits).encode()
+        (self.receipts / name).parent.mkdir(parents=True, exist_ok=True)
+        record = search_receipt(self.receipts, name, needle, phase, 0 if hits else 1)
+        (self.receipts / (name + ".out")).write_bytes(raw)
+        (self.receipts / (name + ".err")).write_bytes(b"")
+        digest = hashlib.sha256((scope + "\0" + needle).encode()).hexdigest()
+        if command:
+            digest += "\ncommand_sha256: " + hashlib.sha256(scope.encode()).hexdigest()
+        metadata = "scope_sha256: %s\nstdout_sha256: %s\nstderr_sha256: %s\nrecords: %d\n" % (
+            digest, hashlib.sha256(raw).hexdigest(), hashlib.sha256(b"").hexdigest(), len(hits))
+        record.write_text(record.read_text().replace("needle: ", metadata + "needle: "))
+        return self.receipts / (name + ".out")
+
+    def test_final_differing_only_in_capitals_covers_the_initial_scope(self) -> None:
+        self.capture("initial", "Old Name", "initial")
+        self.capture("final", "old name", "final")
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.searches(result), ["PASS searches: 1 searched needle(s) each have a final receipt"])
+        self.assertNotIn("INFO search-scope", result.stdout)
+
+    def assert_recapitalised_final_fails(self, **final) -> None:
+        self.capture("final", "old name", "final", **final)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        (line,) = self.searches(result)
+        self.assertIn('for needle "Old Name" [fixed]; repeat the first search', line)
+
+    def test_recapitalised_final_with_another_scope_fails_without_hits(self) -> None:
+        self.capture("initial", "Old Name", "initial")
+        for scope in ("narrower", "wider"):
+            with self.subTest(scope=scope):
+                self.assert_recapitalised_final_fails(scope=scope)
+
+    def test_recapitalised_final_with_another_scope_fails_whatever_it_found(self) -> None:
+        touch(self.vault, "docs/a.md")
+        (self.vault / "docs/a.md").write_bytes(b"one\rOld Name\rtwo\n")
+        kept = ("docs/a.md", 1, "one\rOld Name\rtwo")
+        for label, first, last in (
+            ("every hit kept", (kept,), (kept,)),
+            ("hit holding a lone CR lost", (kept,), ()),
+            ("hit outside the vault lost", (("other/b.md", 1, "Old Name"),), ()),
+        ):
+            with self.subTest(case=label):
+                self.capture("initial", "Old Name", "initial", hits=first)
+                self.assert_recapitalised_final_fails(scope="narrower", hits=last)
+
+    def test_recapitalised_final_needs_the_command_digest_on_both_sides(self) -> None:
+        for first, last in ((False, False), (True, False), (False, True)):
+            with self.subTest(initial=first, final=last):
+                self.capture("initial", "Old Name", "initial", command=first)
+                self.assert_recapitalised_final_fails(command=last)
+        # With unchanged capitals the scope digest alone still decides.
+        self.capture("same", "Old Name", "final", command=False)
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_needles_that_differ_in_more_than_capitals_are_not_the_same_search(self) -> None:
+        # Case folding equates these two; the search does not.
+        self.capture("initial", "stra\u00dfe", "initial")
+        self.capture("final", "STRASSE", "final")
+        self.assertEqual(self.run_receipts().returncode, 1)
+
+    def test_only_ascii_capitals_count_as_the_same_search(self) -> None:
+        # str.lower() equates a dotted capital I with "i" plus a combining dot; the search does not.
+        self.capture("initial", "\u0130stanbul", "initial")
+        self.capture("final", "i\u0307stanbul", "final")
+        self.assertEqual(self.run_receipts().returncode, 1)
+
+    def test_malformed_command_digest_fails(self) -> None:
+        record = Path(str(self.capture("final", "alpha", "final")) + ".receipt")
+        text = record.read_text()
+        record.write_text(text.replace("command_sha256: ", "command_sha256: x"))
+        result = self.run_receipts()
+        self.assertEqual(self.searches(result), ["FAIL searches: malformed search scope: %s" % record])
+
+    def test_other_scope_with_the_same_needle_fails_until_the_first_search_is_repeated(self) -> None:
+        # The receipt holds a digest, not the arguments: wider and narrower look alike.
+        self.capture("initial", "alpha", "initial")
+        for scope in ("narrower", "wider"):
+            with self.subTest(scope=scope):
+                self.capture("final-" + scope, "alpha", "final", scope=scope)
+                result = self.run_receipts()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("repeat the first search", self.searches(result)[0])
+        self.capture("final-same", "alpha", "final")
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_later_final_receipts_join_earlier_ones(self) -> None:
+        self.capture("initial", "alpha", "initial")
+        self.capture("final-1", "alpha", "final")
+        before = {p: p.read_bytes() for p in self.receipts.iterdir()}
+        self.assertEqual(self.run_receipts().returncode, 0)
+        self.capture("final-2", "alpha", "final", hits=(("docs/a.md", 1, "alpha"),))
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_every_raw_output_gets_a_named_readable_copy(self) -> None:
+        raws = [self.capture("initial", "alpha", "initial", hits=(("docs/a.md", 1, "alpha"),)),
+                self.capture("final", "alpha", "final", hits=(("docs/a.md", 1, "alpha"),)),
+                self.capture("nested/only-final", "beta", "final")]
+        search_receipt(self.receipts, "gone", "alpha", "initial", 1, raw=False)
+        evidence = {p: p.read_bytes() for p in self.receipts.rglob("*") if p.is_file()}
+        for _ in range(2):
+            result = self.run_receipts()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(sorted(lines_of(result, "INFO readable copy: ")),
+                             sorted("INFO readable copy: %s.readable.txt" % raw for raw in raws))
+            self.assertEqual(evidence, {p: p.read_bytes() for p in evidence})
+        self.assertIn("docs/a.md\t1:alpha\n", Path(str(raws[1]) + ".readable.txt").read_text(encoding="utf-8"))
+        self.assertIn("RESULT: PASS", result.stdout)
+
+    def test_unwritable_readable_copy_needs_triage_and_is_not_a_failure(self) -> None:
+        raw = self.capture("final", "alpha", "final")
+        Path(str(raw) + ".readable.txt").write_text("something else\n", encoding="utf-8")
+        result = self.run_receipts()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(lines_of(result, "REVIEW readable copy: ")), 1, result.stdout)
+        self.assertIn("RESULT: REVIEW", result.stdout)
 
     def test_extended_no_hit_and_duplicate_metadata(self) -> None:
         record = search_receipt(self.receipts / "nested", "final", "alpha", "final", 1)
