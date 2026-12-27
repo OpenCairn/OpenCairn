@@ -226,6 +226,66 @@ def raw_output_receipt(root: Path, source: Path) -> dict:
             "count_format": "LF records; rg --null -n filenames without LF exact; colon prefix diagnostic"}
 
 
+TEXT_COPY_LINE_BYTES = 500
+TEXT_COPY_TOTAL_BYTES = 200_000
+
+
+def contains_nul(path: Path) -> bool:
+    with path.open("rb") as handle:
+        return any(b"\0" in chunk for chunk in iter(lambda: handle.read(1024 * 1024), b""))
+
+
+def write_text_copy(raw: Path) -> Path:
+    """Write a bounded text rendering beside NUL-separated raw output; the raw file stays as is.
+
+    Copy line N is raw LF record N, so a reviewer without a shell can cite either.
+    """
+    shown: list[str] = []
+    size = omitted = length = 0
+    prefix = b""
+
+    def finish() -> None:
+        nonlocal size, omitted, length, prefix
+        cut = length > TEXT_COPY_LINE_BYTES
+        # A cut may split a character: leave that partial tail undecoded.
+        text = codecs.getincrementaldecoder("utf-8")("replace").decode(
+            prefix if cut else prefix.removesuffix(b"\r"), final=not cut)
+        text = re.sub(r"[\x01-\x08\x0b-\x1f\x7f]", "\ufffd", text.replace("\0", "\t"))
+        if cut:
+            text += f" [... cut: line is {length} bytes]"
+        size += len(text.encode("utf-8")) + 1
+        if size > TEXT_COPY_TOTAL_BYTES:
+            omitted += 1
+        else:
+            shown.append(text)
+        length, prefix = 0, b""
+
+    with raw.open("rb") as handle:
+        for piece in iter(lambda: handle.readline(1024 * 1024), b""):
+            body = piece.removesuffix(b"\n")
+            prefix += body[:TEXT_COPY_LINE_BYTES - len(prefix)]
+            length += len(body)
+            if body != piece:
+                finish()
+    if length:
+        finish()
+    if omitted:
+        shown.append(f"[... {omitted} more lines; complete output in the raw file]")
+    copy = raw.with_name(raw.name + ".txt")
+    atomic_bytes(copy, ("\n".join(shown) + "\n").encode("utf-8"))
+    return copy
+
+
+def text_copy_lines(item: dict) -> list[str]:
+    """Brief lines naming a readable copy of each NUL-separated raw file this receipt names."""
+    raws = [item["raw"]] if isinstance(item.get("raw"), dict) else []
+    for row in item.get("structured", {}).get("searches", []):
+        raws.extend(row[stream] for stream in ("stdout", "stderr"))
+    paths = [Path(path) for path in dict.fromkeys(raw["path"] for raw in raws)]
+    rows = [f"- `{path}` → `{write_text_copy(path)}`" for path in paths if contains_nul(path)]
+    return ["Text copies of NUL-separated raw output (NUL shown as a tab, long lines cut):", "", *rows, ""] if rows else []
+
+
 def file_is_utf8(path: Path) -> bool:
     decoder = codecs.getincrementaldecoder("utf-8")()
     try:
@@ -405,6 +465,7 @@ def session_id(explicit: str | None) -> str:
                 "OPENCAIRN_SESSION_ID",
                 "CLAUDE_CODE_SESSION_ID",
                 "CODEX_THREAD_ID",
+                "ANTIGRAVITY_CONVERSATION_ID",
             )
             if os.environ.get(name)
         ),
@@ -3020,7 +3081,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                       "as evidence/prestate before relying on them.", ""])
         for item in retained_records:
             lines.extend([f"### {item['label']} — `{item.get('source') or 'session record'}`",
-                          "", fenced(item["text"]), ""])
+                          "", fenced(item["text"]), "", *text_copy_lines(item)])
 
     lines.extend(["", "## Relevant pre-state receipts", ""])
     if prestate:
@@ -3031,6 +3092,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                     "",
                     fenced(item["text"], verbatim=True),
                     "",
+                    *text_copy_lines(item),
                 ]
             )
     else:
@@ -3056,7 +3118,8 @@ def cmd_build(args: argparse.Namespace) -> int:
                         f"{item.get('captured_at', 'unknown')}; all receipts for this "
                         "source are cumulative)"
                     )
-                lines.extend([heading, "", fenced(item["text"], verbatim=True), ""])
+                lines.extend([heading, "", fenced(item["text"], verbatim=True), "",
+                              *text_copy_lines(item)])
     else:
         lines.append("None.")
 
@@ -3071,6 +3134,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             "",
             fenced(propagation["text"]),
             "",
+            *text_copy_lines(propagation),
             "## Mechanical verifier result",
             "",
             fenced(verifier["text"]),

@@ -1232,6 +1232,53 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stale propagation receipt: 'task X' ./gone.md:3", result.stderr)
 
+    def test_build_names_a_readable_copy_of_nul_separated_search_output(self):
+        long_line = "- [ ] task X " + "é" * 2000
+        (self.vault / "doc.md").write_text(f"{long_line}\n- [ ] task X\n", encoding="utf-8")
+        payload = f"./doc.md\0001:{long_line}\n./doc.md\0002:- [ ] task X\n".encode("utf-8")
+        self.capture_task_search(payload)
+        self.build()
+        raw, = [p for p in (self.root / "raw").glob("*.snapshot") if p.stat().st_size]
+        copy = Path(f"{raw}.txt")
+        self.assertEqual(raw.read_bytes(), payload)
+        section = self.brief.read_text().split("## Reference-graph propagation result", 1)[1]
+        self.assertIn(f"- `{raw}` → `{copy}`", section.split("\n## ", 1)[0])
+        # The empty stderr receipt needs no copy.
+        self.assertEqual(list((self.root / "raw").glob("*.txt")), [copy])
+        first, second = copy.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(first.startswith("./doc.md\t1:- [ ] task X é"), first[:40])
+        self.assertTrue(first.endswith(f"[... cut: line is {len(payload.splitlines()[0])} bytes]"), first[-60:])
+        self.assertLess(len(first.encode("utf-8")), 600)
+        self.assertNotIn("\ufffd", first)
+        self.assertEqual(second, "./doc.md\t2:- [ ] task X")
+        self.build()
+        self.assertEqual(copy.read_text(encoding="utf-8").splitlines(), [first, second])
+
+    def test_readable_copy_is_bounded_and_counts_the_lines_it_omits(self):
+        record = b"./doc.md\0" + b"1:- [ ] task X " + b"z" * 400 + b"\n"
+        (self.vault / "doc.md").write_bytes(record.split(b":", 1)[1])
+        self.capture_task_search(record * 2000 + record[:-1])
+        self.build()
+        copy, = (self.root / "raw").glob("*.txt")
+        self.assertLess(copy.stat().st_size, 210_000)
+        *shown, tail = copy.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(tail, f"[... {2001 - len(shown)} more lines; complete output in the raw file]")
+        self.assertGreater(len(shown), 100)
+
+    def test_readable_copy_covers_raw_records_and_skips_plain_text(self):
+        for name, data, copied in (("null.out", b"a.md\x001:bad \xff byte\r\n", True),
+                                   ("plain.out", b"a.md:1:plain\n", False)):
+            source = self.base / name
+            source.write_bytes(data)
+            result = self.run_review("capture", "--kind", "record", "--label", name, "--raw-file", str(source))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            raw = json.loads(Path(result.stdout.strip().split("Receipt: ", 1)[1]).read_text())["raw"]["path"]
+            self.build()
+            self.assertEqual(f"- `{raw}` → `{raw}.txt`" in self.brief.read_text(), copied)
+            self.assertEqual(Path(f"{raw}.txt").exists(), copied)
+            if copied:
+                self.assertEqual(Path(f"{raw}.txt").read_bytes(), "a.md\t1:bad \ufffd byte\n".encode("utf-8"))
+
     def test_raw_capture_preserves_non_utf8_and_carriage_returns(self):
         source = self.base / "output.bin"
         source.write_bytes(b"a\0" + b"1:\xff\r\nlast\0" + b"2:tail\r")
