@@ -3,10 +3,11 @@
 
 Scripts under test resolve the harness session id from the environment
 (`lib-session.sh`'s `OPENCAIRN_SESSION_ID` → `CLAUDE_CODE_SESSION_ID` →
-`CODEX_THREAD_ID` order, mirrored by `park-review.py`) and self-ledger every
-write under `$CLAUDE_CONFIG_DIR/.session-state/<id>.tsv`. Run inside a live
-session, a fixture that inherits that id writes its `/tmp` paths into the real
-park ledger, where the next `/park` reads them back as attributed files.
+`CODEX_THREAD_ID` → `ANTIGRAVITY_CONVERSATION_ID` order, mirrored by
+`park-review.py`) and self-ledger every write under
+`$CLAUDE_CONFIG_DIR/.session-state/<id>.tsv`. Run inside a live session, a
+fixture that inherits that id writes its `/tmp` paths into the real park
+ledger, where the next `/park` reads them back as attributed files.
 
 Import defensively — this module is reached by three different invocations:
 
@@ -26,6 +27,7 @@ HARNESS_SESSION_VARS = (
     "OPENCAIRN_SESSION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 )
 
 

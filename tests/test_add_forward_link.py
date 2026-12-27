@@ -155,7 +155,7 @@ class ForwardLinkProofTests(unittest.TestCase):
 
     def test_missing_session_id_warns_and_preserves_landed_link(self):
         env = dict(self.env)
-        for key in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+        for key in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID'):
             env.pop(key, None)
         result = subprocess.run(
             ['bash', str(SCRIPT), '--continued-in', str(self.log), '1', '2',

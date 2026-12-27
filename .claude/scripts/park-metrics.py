@@ -17,11 +17,16 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import statistics
+import sys
 import tempfile
 
 VERSION = 6
 SLOW_MINUTES, WAIT_MINUTES = 30, 60
+SESSION_VARS = {'claude': 'CLAUDE_CODE_SESSION_ID', 'codex': 'CODEX_THREAD_ID',
+                'antigravity': 'ANTIGRAVITY_CONVERSATION_ID'}
+HARNESSES = tuple(SESSION_VARS)
 
 
 def stamp():
@@ -69,9 +74,39 @@ def parked(value):
     return bool(re.search(r'(?im)^\s*(?:\*\*)?(?:quick )?parked\b|✓\s*Merged into Session', value))
 
 
+def antigravity_request(content):
+    """The user's words, without the context Antigravity and T3 Code wrap around them."""
+    outer = re.match(r'<USER_REQUEST>\n(.*?)\n?</USER_REQUEST>(?=\n<ADDITIONAL_METADATA>|\s*\Z)', content, re.S)
+    request = outer[1] if outer else content
+    inner = re.match(r'\s*<t3_code_instructions>.*?</t3_code_instructions>\s*<user_request>\n?(.*)</user_request>',
+                     request, re.S)
+    return (inner[1] if inner else request).strip()
+
+
+def antigravity_id(path):
+    return path.parents[2].name  # brain/<id>/.system_generated/logs/<transcript>
+
+
+def antigravity_fault(e):
+    """Why an Antigravity event cannot be measured, or None."""
+    if e.get('created_at'):
+        try:
+            epoch(e['created_at'])
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return 'unreadable created_at'
+    if e.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE') and not isinstance(e.get('content'), (str, type(None))):
+        return 'content is not text'
+    calls = e.get('tool_calls') or []
+    if not isinstance(calls, list) or not all(isinstance(x, dict) for x in calls):
+        return 'tool_calls is not a list of objects'
+    if not isinstance(e.get('model'), (str, type(None))):
+        return 'model is not text'
+    return None
+
+
 def extract(path, harness, since):
     rows, errors, active = [], [], None
-    sid = path.stem
+    sid = antigravity_id(path) if harness == 'antigravity' else path.stem
     turn = None
     seen_calls = set()
     models = set()
@@ -111,6 +146,8 @@ def extract(path, harness, since):
                 bad = None if isinstance(e, dict) else 'not a JSON object'
             except json.JSONDecodeError:
                 bad = 'invalid JSON'
+            if harness == 'antigravity' and not bad:
+                bad = antigravity_fault(e)
             if bad:
                 # Only the final line can lack its newline: a transcript mid-write or cut short.
                 tail = not line.endswith('\n')
@@ -119,11 +156,13 @@ def extract(path, harness, since):
                                'kind': 'incomplete_final_line' if tail else 'invalid_line',
                                'error': 'incomplete final line (transcript mid-write or cut short)' if tail else bad})
                 continue
-            ts = e.get('timestamp')
+            if harness == 'antigravity' and number == 1 and e.get('type') == 'SYSTEM_MESSAGE':
+                return [], errors  # a subagent opens with its brief, a user's conversation with a request
+            ts = e.get('created_at' if harness == 'antigravity' else 'timestamp')
             if not ts:
                 continue
             latest_ts = max(latest_ts or ts, ts)
-            p = e.get('payload', {})
+            p = {} if harness == 'antigravity' else e.get('payload', {})
             kind = e.get('type')
             if harness == 'codex' and kind == 'session_meta':
                 sid = p.get('id', p.get('session_id', sid))
@@ -146,6 +185,8 @@ def extract(path, harness, since):
                 request = text(content)
             elif harness == 'codex' and kind == 'event_msg' and p.get('type') == 'user_message':
                 request = p.get('message', '')
+            elif harness == 'antigravity' and kind == 'USER_INPUT':
+                request = antigravity_request(e.get('content') or '')
             if request is not None:
                 mode = prompt_mode(request)
                 if (mode and request.lstrip().startswith('<skill>') and active
@@ -176,24 +217,31 @@ def extract(path, harness, since):
                 models.add(p['model'])
             if harness == 'claude' and role == 'assistant' and msg.get('model'):
                 models.add(msg['model'])
+            planner = harness == 'antigravity' and kind == 'PLANNER_RESPONSE'
+            if planner and e.get('model'):
+                models.add(e['model'])
             calls = []
             if harness == 'claude' and role == 'assistant' and isinstance(content, list):
                 calls = [(x.get('id'), x.get('name'), x.get('input', {})) for x in content if x.get('type') == 'tool_use']
             if harness == 'codex' and kind == 'response_item' and p.get('type') in ('function_call', 'custom_tool_call'):
                 calls = [(p.get('call_id', p.get('id')), p.get('name'), p.get('arguments', p.get('input', '')))]
+            if planner:
+                calls = [((number, i), x.get('name'), x.get('args', {})) for i, x in enumerate(e.get('tool_calls') or [])]
             for cid, name, args in calls:
                 if cid in seen_calls:
                     continue
                 seen_calls.add(cid)
                 active['tool_calls'] += 1
                 argstr = args if isinstance(args, str) else json.dumps(args)
-                if name in ('Bash', 'exec', 'exec_command') and re.search(r'python3[^\n;]*park-(?:review\.py[^\n;]*\bprepare\b|prepare\.py[^\n;]*--vault)', argstr):
+                if name in ('Bash', 'exec', 'exec_command', 'run_command') and re.search(r'python3[^\n;]*park-(?:review\.py[^\n;]*\bprepare\b|prepare\.py[^\n;]*--vault)', argstr):
                     active['prepare_calls'] += 1
             if harness == 'claude' and role == 'user' and isinstance(content, list):
                 active['tool_error_results'] += sum(bool(x.get('is_error')) for x in content if x.get('type') == 'tool_result')
             if harness == 'codex' and kind == 'response_item' and p.get('type') in ('function_call_output', 'custom_tool_call_output'):
                 # Only explicit tool error flags; shell exit codes inside text are not inferred.
                 active['tool_error_results'] += int(bool(p.get('is_error')))
+            if harness == 'antigravity' and kind == 'GENERIC':
+                active['tool_error_results'] += int(e.get('status') == 'ERROR')
             final = None
             if harness == 'codex' and kind == 'event_msg' and p.get('type') in ('task_complete', 'task_completed'):
                 if not active['_turn'] or p.get('turn_id') == active['_turn']:
@@ -207,6 +255,10 @@ def extract(path, harness, since):
                 # until a genuine new user request. Never close on an idle gap.
                 final = text(content)
                 active['boundary'] = 'end_turn'
+            elif planner and e.get('status') == 'DONE' and e.get('content') and not e.get('tool_calls'):
+                # As above: a subagent's report resumes the turn without a new user request.
+                final = e['content']
+                active['boundary'] = 'final_response'
             if final is not None:
                 active['ended_at'] = ts
                 active['end_line'] = number
@@ -283,10 +335,50 @@ def locked(state):
         yield
 
 
-def sources(claude, codex):
+def antigravity_roots():
+    """Data directories of the Antigravity app, its CLI and T3 Code's bundled provider."""
+    home = Path.home()
+    return [home / '.gemini/antigravity', home / '.gemini/antigravity-cli',
+            *sorted(home.glob('.t3/userdata/providers/antigravity/*/antigravity-acp'))]
+
+
+def antigravity_transcripts(roots):
+    """One transcript per conversation: the full one, else the copy with long fields shortened.
+
+    A directory or file that cannot be inspected is left out with a warning.
+    """
+    found = []
+    for root in roots:
+        try:
+            conversations = sorted((root / 'brain').iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            print(f'Warning: Could not read {root}: {e}', file=sys.stderr)
+            continue
+        for conversation in conversations:
+            for name in ('transcript_full.jsonl', 'transcript.jsonl'):
+                path = conversation / '.system_generated/logs' / name
+                try:
+                    regular = stat.S_ISREG(path.stat().st_mode)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as e:
+                    print(f'Warning: Could not read {path}: {e}', file=sys.stderr)
+                    break
+                if regular:
+                    found.append(path)
+                    break
+    return found
+
+
+def sources(claude, codex, antigravity=None):
+    if antigravity is None:
+        antigravity = antigravity_roots()
     # Top-level sessions only: reviewer transcripts must not become parent runs.
     return [('claude', p) for p in sorted((claude / 'projects').glob('*/*.jsonl'))] + [
-        ('codex', p) for sub in ('sessions', 'archived_sessions') for p in sorted((codex / sub).rglob('*.jsonl'))]
+        ('codex', p) for sub in ('sessions', 'archived_sessions') for p in sorted((codex / sub).rglob('*.jsonl'))] + [
+        ('antigravity', p) for p in antigravity_transcripts(antigravity)]
 
 
 def carriable(row):
@@ -325,20 +417,29 @@ def collect(args):
         cache = read(args.state / 'cache.json', {})
         if not isinstance(cache, dict):
             cache = {}
-        files = sources(args.claude_root, args.codex_root)
+        files = sources(args.claude_root, args.codex_root, args.antigravity_root)
         current = {str(p) for _, p in files}
         if cache.get('version') != VERSION or cache.get('since') != args.since:
             # Sources on disk are parsed again below; measurements of removed ones exist only here.
             cache = {'version': VERSION, 'since': args.since, 'files': carry(cache, current)}
         changed = 0
         for harness, path in files:
-            stat = path.stat()
-            fingerprint = [stat.st_size, stat.st_mtime_ns]
             old = cache['files'].get(str(path), {})
-            # mtime is a cache invalidator only; event timestamps define inclusion.
-            if old.get('fingerprint') == fingerprint and not old.get('errors'):
-                continue
-            rows, errors = extract(path, harness, args.since)
+            fingerprint = None
+            try:
+                info = path.stat()
+                fingerprint = [info.st_size, info.st_mtime_ns]
+                # mtime is a cache invalidator only; event timestamps define inclusion.
+                if old.get('fingerprint') == fingerprint and not old.get('errors'):
+                    continue
+                rows, errors = extract(path, harness, args.since)
+            except Exception as exc:
+                if harness != 'antigravity':
+                    raise
+                # Report this transcript, keep what an earlier collection measured, and go on.
+                rows = old.get('rows', [])
+                errors = [{'path': str(path), 'line': None, 'kind': 'unreadable_source',
+                           'error': f'unreadable source: {type(exc).__name__}: {exc}'}]
             cache['files'][str(path)] = dict(fingerprint=fingerprint, rows=rows, errors=errors, harness=harness)
             changed += 1
         # A moved source is measured at its new path: the rows cached for the path it left are dropped.
@@ -354,7 +455,7 @@ def collect(args):
         for row in unique.values():
             row['source_present'] = row['transcript'] in current
             row['reported'] = annotations.get(row['id'], {})
-        counts = {h: sum(kind == h for kind, _ in files) for h in ('claude', 'codex')}
+        counts = {h: sum(kind == h for kind, _ in files) for h in HARNESSES}
         missing = [h for h in args.require_harness if not counts[h]]
         errors = [e for key, v in cache['files'].items() if key in current for e in v['errors']]
         unreadable = sorted({e['path'] for e in errors if e['kind'] == 'unreadable_source'})
@@ -381,11 +482,13 @@ def annotate(args):
         if args.run_id:
             selected = [r for r in rows if r['id'] == args.run_id]
         else:
-            sid = args.session_id or os.environ.get('CLAUDE_CODE_SESSION_ID' if args.harness == 'claude' else 'CODEX_THREAD_ID')
+            sid = args.session_id or os.environ.get(SESSION_VARS.get(args.harness, 'CODEX_THREAD_ID'))
             # Parse the current transcript directly: no dependency on timer freshness.
             selected = []
-            for harness, p in sources(args.claude_root, args.codex_root):
-                if harness == args.harness and sid and sid in p.name:
+            roots = args.antigravity_root if args.harness == 'antigravity' else []
+            for harness, p in sources(args.claude_root, args.codex_root, roots):
+                named = sid == antigravity_id(p) if harness == 'antigravity' else sid and sid in p.name
+                if harness == args.harness and named:
                     found, errors = extract(p, harness, '1970-01-01T00:00:00+00:00')
                     if errors:
                         raise ValueError('Current transcript has parse errors; retry after its write completes')
@@ -464,7 +567,7 @@ def summary(args):
     print('Parked full runs by ISO week (local time), newest first; minutes')
     for week in weeks:
         cells = []
-        for harness in ('claude', 'codex'):
+        for harness in HARNESSES:
             values, over = timed.get((week, harness), []), waits.get((week, harness), 0)
             if values:
                 cells.append(f'{harness}: n {len(values)}, median {statistics.median(values):.1f}, p90 {p90(values):.1f}, '
@@ -487,7 +590,7 @@ def report(args):
         a = annotations.get(r['id'], {})
         wall = '-' if r['wall_seconds'] is None else f"{r['wall_seconds']/60:.1f}"
         print(f"{r['id']} | {r['harness']} | {r['started_at']} | {wall} | {r['boundary']}/{r['status']} | {a.get('review_rounds', '?')} | {a.get('confirmed_findings', '?')} | {a.get('human_review_minutes', '?')}")
-    for harness in ('claude', 'codex'):
+    for harness in HARNESSES:
         for mode in ('full', 'quick-requested'):
             eligible = [r for r in data['runs'] if r['harness'] == harness and r['mode'] == mode and not r.get('parse_incomplete') and r['status'] == 'parked' and r['wall_seconds'] is not None]
             values = [r['wall_seconds']/60 for r in eligible]
@@ -517,10 +620,12 @@ def main():
     p.add_argument('--state', type=Path, default=Path.home()/'.local/state/opencairn/park-metrics')
     p.add_argument('--claude-root', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home()/'.claude')))
     p.add_argument('--codex-root', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home()/'.codex')))
+    p.add_argument('--antigravity-root', type=Path, action='append',
+                   help='directory holding brain/<conversation id>/; repeatable (default: the app, CLI and T3 Code locations)')
     sub = p.add_subparsers(dest='command', required=True)
     c = sub.add_parser('collect')
     c.add_argument('--since', default=(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat()+'T00:00:00+00:00')
-    c.add_argument('--require-harness', action='append', choices=['claude', 'codex'], default=[])
+    c.add_argument('--require-harness', action='append', choices=HARNESSES, default=[])
     sub.add_parser('report')
     s = sub.add_parser('summary')
     s.add_argument('--weeks', type=int, default=4)
@@ -528,7 +633,7 @@ def main():
     a = sub.add_parser('record')
     a.add_argument('--run-id')
     a.add_argument('--session-id')
-    a.add_argument('--harness', choices=['claude', 'codex'])
+    a.add_argument('--harness', choices=HARNESSES)
     for name in ('review-rounds', 'correction-rounds', 'confirmed-findings', 'human-corrections'):
         a.add_argument('--'+name, type=count)
     a.add_argument('--human-review-minutes', type=nonnegative)

@@ -115,8 +115,8 @@ if [ "${1:-}" = "--read" ]; then
     fi
     SID="$(_session_id)"
     if [ -z "$SID" ]; then
-        echo "ERROR: no session id - CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID and" >&2
-        echo "       OPENCAIRN_SESSION_ID all unset; cannot identify this session's ledger." >&2
+        echo "ERROR: no session id - CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID," >&2
+        echo "       ANTIGRAVITY_CONVERSATION_ID and OPENCAIRN_SESSION_ID all unset; cannot identify this session's ledger." >&2
         echo "       Fall back to park-files.sh for enumeration." >&2
         exit 1
     fi

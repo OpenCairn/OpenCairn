@@ -15,18 +15,21 @@
 #   2. CLAUDE_CODE_SESSION_ID - Claude Code (set in every Bash tool call)
 #   3. CODEX_THREAD_ID        - Codex CLI (exported into its shell commands;
 #                               verified codex-cli 0.147.0)
+#   4. ANTIGRAVITY_CONVERSATION_ID - Antigravity (set in the shell commands it
+#                               runs; names the calling conversation)
 #
 # Why CLAUDE_CODE_SESSION_ID outranks CODEX_THREAD_ID: a Codex seat despatched
 # from inside a Claude Code session inherits the parent's CLAUDE_CODE_SESSION_ID
 # alongside its own CODEX_THREAD_ID, and a despatched seat's writes belong in
 # the despatching session's ledger — the same convention as sub-agents, whose
-# writes ledger under the parent's session id.
+# writes ledger under the parent's session id. ANTIGRAVITY_CONVERSATION_ID comes
+# last for the same reason, so its presence never changes a Claude or Codex id.
 #
 # Platform: Linux, macOS, Windows (Git Bash).
 # Migration recovery compatibility: archive-bundle-v3.
 
 _session_id() {
-    printf '%s' "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
+    printf '%s' "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}}"
 }
 
 # Print a log with every line inside a fenced code block blanked, so a quoted

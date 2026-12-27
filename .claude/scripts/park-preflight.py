@@ -300,7 +300,7 @@ def main():
         return 0
     env = os.environ.copy()
     if args.manual:
-        sid = args.session_id or env.get('OPENCAIRN_SESSION_ID') or env.get('CLAUDE_CODE_SESSION_ID') or env.get('CODEX_THREAD_ID') or ''
+        sid = args.session_id or env.get('OPENCAIRN_SESSION_ID') or env.get('CLAUDE_CODE_SESSION_ID') or env.get('CODEX_THREAD_ID') or env.get('ANTIGRAVITY_CONVERSATION_ID') or ''
         provenance = 'manual_explicit' if args.session_id else 'manual_environment'
         cwd = (args.cwd or Path.cwd()).resolve()
     else:
@@ -316,7 +316,7 @@ def main():
         cwd = Path(event_cwd).resolve() if isinstance(event_cwd, str) and event_cwd else Path.cwd()
     sid = sid if isinstance(sid, str) and re.fullmatch(SID_PATTERN, sid) else ''
     # Never let an inherited child/other session replace the actual event parent.
-    for name in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
+    for name in ('OPENCAIRN_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID'):
         env.pop(name, None)
     if sid:
         env['OPENCAIRN_SESSION_ID'] = sid

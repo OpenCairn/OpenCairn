@@ -298,6 +298,22 @@ class ParkPreflightTests(unittest.TestCase):
         data = json.loads(self.invoke(args=['--revalidate', str(path)]).stdout)
         self.assertFalse(data['source_hashes_match'])
 
+    def test_manual_mode_falls_back_to_antigravity_conversation(self):
+        del self.env['OPENCAIRN_SESSION_ID']
+        self.env['ANTIGRAVITY_CONVERSATION_ID'] = 'event-root'
+        data = self.bundle(args=('--manual',))
+        self.assertEqual(data['session']['id'], 'event-root')
+        self.assertEqual(data['ledger']['state'], 'checked_nonempty')
+        self.env['CODEX_THREAD_ID'] = 'codex-root'
+        self.assertEqual(self.bundle(args=('--manual',))['session']['id'], 'codex-root')
+
+    def test_inherited_antigravity_conversation_never_replaces_a_missing_event_session(self):
+        del self.env['OPENCAIRN_SESSION_ID']
+        self.env['ANTIGRAVITY_CONVERSATION_ID'] = 'event-root'
+        data = self.bundle(session_id='')
+        self.assertEqual(data['ledger']['state'], 'unknown_session')
+        self.assertNotIn('/fixture/note.md', json.dumps(data['ledger']))
+
     def test_manual_mode_uses_explicit_parent_and_no_home_vault_writes(self):
         def snapshot(directory):
             return {str(p.relative_to(directory)): p.read_bytes()

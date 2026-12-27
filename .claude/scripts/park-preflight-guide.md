@@ -12,10 +12,10 @@
 
 Merge the handler without replacing other settings or hooks; resolve `<installed-scripts-dir>` beside the loaded commands tree and install the helper there first. `CLAUDE_CONFIG_DIR` selects settings/state, not shipped code. No prompt matcher is used in settings: the helper filters the actual prompt. The hook event's `session_id` binds the ledger, overriding inherited parent/child environment IDs. Missing or invalid event identity stays unknown rather than using a different session. `cwd` is recorded for every command; when an event omits it, the hook's actual working directory is used.
 
-Codex can call the same helper at setup, in its first tool call:
+Codex and Antigravity can call the same helper at setup, in the first tool call:
 
 ```bash
-python3 "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/park-preflight.py" --manual --session-id "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
+python3 "${VAULT_PATH:?VAULT_PATH not set}/.claude/scripts/park-preflight.py" --manual --session-id "${OPENCAIRN_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}}"
 ```
 
 Manual mode returns the bundle directly as JSON and identifies the session source; with `--receipt <new path outside the vault>` it writes the bundle there and prints a summary under 2,048 bytes. Long paths can move out of the summary into the receipt, including the caller-supplied destination. The receipt digest stays in the summary. This is a normal tool call, not a Codex UserPromptSubmit hook or a claim that data arrived before its first model turn. Keep a dispatched writer's actual parent `OPENCAIRN_SESSION_ID` in that call.

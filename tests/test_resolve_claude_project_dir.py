@@ -16,7 +16,8 @@ def project_dir_name(path: Path) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
-SESSION_VARS = ("OPENCAIRN_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+SESSION_VARS = ("OPENCAIRN_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+                "ANTIGRAVITY_CONVERSATION_ID")
 
 
 def run(vault: Path, home: Path, cwd: Path, path: str = None,

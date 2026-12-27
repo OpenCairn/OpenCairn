@@ -66,7 +66,7 @@ class PanelPacket(unittest.TestCase):
             root=Path(d);brief=root/'brief';source=root/'source';packet=root/'packet'
             brief.write_text('Read the original work.\n');source.write_text('Controlled evidence.\n')
             env=dict(os.environ,HOME=d,CLAUDE_CONFIG_DIR=str(root/'claude'),CODEX_HOME=str(root/'codex'))
-            for name in ['OPENCAIRN_SESSION_ID','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID']:
+            for name in ['OPENCAIRN_SESSION_ID','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID','ANTIGRAVITY_CONVERSATION_ID']:
                 env.pop(name,None)
             cli=[sys.executable,str(Path(XAI.__file__))]
             prepare=cli+['--prepare-panel',str(brief),'--source',str(source),'--output',str(packet)]
@@ -88,7 +88,7 @@ class PanelPacket(unittest.TestCase):
             root=Path(d);brief=root/'brief';source=root/'source'
             brief.write_text('brief');source.write_text('source')
             env=dict(os.environ,HOME=d,CLAUDE_CONFIG_DIR=str(root/'claude'),CODEX_HOME=str(root/'codex'))
-            for name in ['OPENCAIRN_SESSION_ID','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID']:
+            for name in ['OPENCAIRN_SESSION_ID','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID','ANTIGRAVITY_CONVERSATION_ID']:
                 env.pop(name,None)
             argv=[sys.executable,XAI.__file__,'--panel-review',str(brief),'--source',str(source),'--unexpected','--dry-run']
             r=subprocess.run(argv,env=env,text=True,capture_output=True)

@@ -46,7 +46,7 @@ class SkillEditMarkerTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_no_session_leaves_no_marker(self):
-        for name in ("OPENCAIRN_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        for name in ("OPENCAIRN_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
             self.env.pop(name, None)
         self.append(self.vault / ".claude/commands/park.md")
         self.assertFalse(list((self.config / ".session-state").glob("*.skilledit"))

@@ -250,7 +250,8 @@ class MetricsTests(unittest.TestCase):
                 self.claude('10:00:05', 'assistant', [{'type':'tool_use','id':'s1','name':'Skill','input':{'skill':'park','args':''}}], 'tool_use'),
                 self.claude('10:20:00', 'assistant', [{'type':'text','text':'Parked.'}], 'end_turn')]))
             base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
             result = subprocess.run(base+['record', '--harness', 'claude', '--session-id', 'skill-id', '--outcome', 'completed'],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -265,7 +266,8 @@ class MetricsTests(unittest.TestCase):
             transcript.write_text(json.dumps(dict(timestamp=started.isoformat().replace('+00:00', 'Z'), type='user',
                                                   message=dict(content='/park', stop_reason=None)))+'\n')
             base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
             def run(*args):
                 return json.loads(subprocess.run(base+list(args), capture_output=True, text=True, check=True).stdout)
             closed = run('record', '--harness', 'claude', '--session-id', 'live-id', '--outcome', 'completed', '--review-rounds', '2')
@@ -285,7 +287,8 @@ class MetricsTests(unittest.TestCase):
             transcript.write_text(''.join(json.dumps(e)+'\n' for e in [
                 self.claude('10:00:00', 'user', '/park')]))
             base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
             def run(*args):
                 return subprocess.run(base+list(args), capture_output=True, text=True, check=True)
             run('collect', '--since', '2026-09-01T00:00:00Z')
@@ -314,7 +317,8 @@ class MetricsTests(unittest.TestCase):
         transcript.parent.mkdir(parents=True)
         transcript.write_bytes(body if isinstance(body, bytes) else body.encode())
         base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
         result = subprocess.run(base+['collect', '--since', '2026-09-01T00:00:00Z'], capture_output=True, text=True)
         report = subprocess.run(base+['report'], capture_output=True, text=True, check=True).stdout
         return result, json.loads((root/'state/runs.json').read_text()), report
@@ -355,7 +359,8 @@ class MetricsTests(unittest.TestCase):
                 self.claude(hour+':00:00', 'user', '/park'),
                 self.claude(hour+':20:00', 'assistant', [{'type':'text','text':'Parked.'}], 'end_turn')]))
         base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
         def run(*args, since='2026-09-01T00:00:00Z'):
             subprocess.run(base+list(args)+(['--since', since] if args == ('collect',) else []),
                            capture_output=True, text=True, check=True)
@@ -477,7 +482,8 @@ class MetricsTests(unittest.TestCase):
                       self.codex('10:00:01', 'response_item', type='message', role='user', content=[{'text': '$park'}])]
             active.write_text(''.join(json.dumps(e)+'\n' for e in events))
             base = [sys.executable, str(Path(m.__file__)), '--state', str(root/'state'),
-                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex')]
+                    '--claude-root', str(root/'claude'), '--codex-root', str(root/'codex'),
+                    '--antigravity-root', str(root/'antigravity')]
             def collect():
                 subprocess.run(base+['collect', '--since', '2026-09-01T00:00:00Z'], capture_output=True, text=True, check=True)
                 return json.loads((root/'state/runs.json').read_text())['runs']
