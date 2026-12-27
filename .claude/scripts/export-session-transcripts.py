@@ -6,6 +6,9 @@ files, including user messages queued while a turn was running (Claude Code
 `queued_command` attachments, labelled "User, queued mid-turn"). Message times
 are UTC and say so; session header times are UTC too. Skips tool results
 (file contents, grep output, web scrapes) which are bulk noise. Produces one markdown file per day in the vault archive.
+Days rewritten mask Luhn-valid payment numbers (13–19 digits) and matching
+numeric fragments (6+ digits) in message bodies. This can mask unrelated IDs.
+It does not scrub raw sessions, untouched days, backups or arbitrary secrets.
 
 Sources: ~/.claude/projects/**/*.jsonl (Claude Code) and, when present,
 ~/.codex/sessions/**/*.jsonl (Codex CLI rollouts). Codex sessions are slugged
@@ -442,6 +445,50 @@ def source_backed_body(existing, incoming):
     return existing
 
 
+# A copy may use spaces or hyphens, and another message may quote just
+# a search fragment. Try whole groups so an adjacent date can't hide a card.
+_NUMBER_CHAIN = re.compile(r'(?<![0-9])[0-9]+(?:[ \t\u00a0\u202f-][0-9]+)*')
+
+
+def numeric_spans(text, minimum):
+    for chain in _NUMBER_CHAIN.finditer(text):
+        if len(chain[0]) < minimum:
+            continue
+        groups = list(re.finditer('[0-9]+', chain[0]))
+        for i, first in enumerate(groups):
+            digits = ''
+            for j in range(i, len(groups)):
+                digits += groups[j][0]
+                if len(digits) > 19:
+                    break
+                if len(digits) >= minimum:
+                    yield chain.start() + first.start(), chain.start() + groups[j].end(), digits
+
+
+def card_numbers(text):
+    for _, _, digits in numeric_spans(text, 13):
+        total = 0
+        for i, digit in enumerate(reversed(digits)):
+            value = int(digit) * (2 if i % 2 else 1)
+            total += value - 9 if value > 9 else value
+        if total % 10 == 0:
+            yield digits
+
+
+def mask_cards(text, numbers):
+    """Mask full numbers and matching fragments, coalescing overlapping spans."""
+    if not numbers:
+        return text
+    chunks, end = [], 0
+    for start, stop, digits in numeric_spans(text, 6):
+        if stop <= end or not any(digits in number for number in numbers):
+            continue
+        if start >= end:
+            chunks.extend((text[end:start], '[card]'))
+        end = stop
+    return ''.join([*chunks, text[end:]])
+
+
 def write_day_locked(output_file, date_str, sessions, locked_edit, attempts=5, capture=None):
     """Merge and atomically replace one day file under its canonical lock.
 
@@ -456,6 +503,9 @@ def write_day_locked(output_file, date_str, sessions, locked_edit, attempts=5, c
 
     for attempt in range(attempts):
         merged, expected = read_exported_snapshot(output_file)
+        # Discover sensitive spans before dropping any copy, including on CAS retries.
+        numbers = {n for slug, start in merged for n in card_numbers(merged[slug, start])}
+        numbers.update(n for _, _, body in sessions for n in card_numbers(body))
         on_disk_keys = {session_identity(slug, start) for slug, start in merged}
 
         for start_time, slug, body in sessions:
@@ -471,7 +521,9 @@ def write_day_locked(output_file, date_str, sessions, locked_edit, attempts=5, c
                 del merged[old]
             merged[key] = richest
 
-        content = render_day_file(date_str, merged).encode("utf-8")
+        # Keep source identity comparisons on originals. Only masked bytes may reach the writer.
+        safe = {key: mask_cards(body, numbers) for key, body in merged.items()}
+        content = render_day_file(date_str, safe).encode("utf-8")
         result = subprocess.run(
             ["bash", str(locked_edit), str(output_file), "--replace-whole", expected],
             input=content,

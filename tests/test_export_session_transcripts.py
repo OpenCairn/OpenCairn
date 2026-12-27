@@ -171,6 +171,26 @@ class ExportSessionTranscriptsTests(unittest.TestCase):
                 carried = exporter.parse_exported_text(output.read_text())[("carried-rule", "00:00")]
                 self.assertTrue(carried.endswith("---"), carried)
 
+    def test_mask_repeated_and_retained_sessions(self):
+        # Synthetic test number, with a second copy in a search command.
+        card = "4242" * 4
+        raw = "Keep this. " + card + " 12/34. Search " + card[:8] + " end."
+        grouped = " ".join([card[:4]] * 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            day = Path(tmp) / "sample.md"
+            day.write_text(exporter.render_day_file("2026-01-01", {
+                ("test", "01:01"): raw, ("other", "01:02"): grouped + " unrelated 987654"}))
+            def writer(cmd, input, **kwargs):
+                self.assertNotIn(card[:8].encode(), input)
+                day.write_bytes(input)
+                return subprocess.CompletedProcess(cmd, 0)
+            with mock.patch.object(exporter.subprocess, "run", writer):
+                for body in ("[card]", raw, raw):
+                    exporter.write_day_locked(day, "2026-01-01", [("01:01", "test", body)], "writer")
+                    self.assertIn("Keep this. [card] 12/34. Search [card] end.", day.read_text())
+                    self.assertIn("[card] unrelated 987654", day.read_text())
+        self.assertFalse(list(exporter.card_numbers(card[:-1] + "3")))
+
     def test_reexport_is_byte_stable(self) -> None:
         # The day file's final separator must not be read back as body text:
         # the old parser grew the last session by one `---` per re-export.
