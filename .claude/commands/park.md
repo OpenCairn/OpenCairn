@@ -257,6 +257,21 @@ EXCL=(-g '!**/06 Archive/**' -g '!**/07 System/.Provenance/**' -g '!**/.git/**'
 CMD=(rg --no-config --hidden --no-ignore --null -n -F -i "${EXCL[@]}" --max-filesize 2M)
 case "$MATCH_MODE" in fixed|phrase) ;; word) CMD+=(-w) ;; *) echo 'ERROR: invalid match mode' >&2; exit 2 ;; esac
 cd "$VAULT" || exit 2
+# Reject unsafe destinations before opening any of the three streams.
+python3 - "$VAULT" "$RAW_OUT" "$RAW_ERR" "$RAW_OUT.receipt" <<'PY_PATHS' || exit 2
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]).resolve(strict=True)
+seen = set()
+for name in sys.argv[2:]:
+    path = Path(name)
+    if not path.is_absolute():
+        sys.exit("ERROR: receipt path must be absolute")
+    target = path.parent.resolve(strict=True) / path.name
+    if root == target or root in target.parents or target in seen:
+        sys.exit("ERROR: use distinct receipt paths outside the vault")
+    seen.add(target)
+PY_PATHS
 for file in "$RAW_OUT" "$RAW_ERR" "$RAW_OUT.receipt"; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || { echo 'ERROR: receipt path already exists' >&2; exit 2; }
 done

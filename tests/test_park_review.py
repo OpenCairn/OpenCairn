@@ -1303,6 +1303,36 @@ class AuthoredBinaryReviewTests(unittest.TestCase):
         self.assertEqual(self.full_read_item(manifest, self.log)["media_type"], "text/plain")
         self.assertIn("Read immutable review copy once:", brief)
 
+    def test_updated_original_and_complete_reply_required(self):
+        note = self.vault / "guide.md"
+        note.write_text("revised\n")
+        self.write_log([], [note])
+        self.classify(note)
+        self.classify(self.log)
+        build = ["build", "--vault", str(self.vault), "--session-log", str(self.log),
+                 "--number", "1", "--check-originals"]
+        for source in (self.log, note):
+            missing = self.run_review(*build)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing original passage", missing.stderr)
+            result = self.run_review("capture", "--kind", "prestate", "--source", str(source),
+                                     "--label", "session read", "--passage", "old text", stdin="old text\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        built = self.run_review(*build)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        manifest = json.loads((self.root/"review-brief-manifest.json").read_text())
+        report = "".join(f"ATTEST {entry['sha256']} {entry['path']}\n"
+                         for entry in manifest["full_read"]) + f"COMPLETE {manifest['brief_sha256']}\nTerminal state: clean\n"
+        accept = ["record-audit", "--reviewer", "fixture", "--from-brief"]
+        reply = self.vault.parent/"reply"
+        reply.write_text("Full findings\n" + report)
+        self.assertNotEqual(self.run_review(*accept, stdin=report).returncode, 0)
+        accept.extend(["--final-reply", str(reply)])
+        fragment = self.run_review(*accept, stdin=report)
+        self.assertIn("differs from the reviewer", fragment.stderr)
+        result = self.run_review(*accept, stdin=reply.read_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_bounded_authored_png_is_classified_reviewed_and_receipted(self) -> None:
         chart = self.vault / "chart.png"
         chart.write_bytes(png_fixture())

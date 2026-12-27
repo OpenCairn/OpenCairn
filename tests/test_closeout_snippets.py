@@ -406,6 +406,24 @@ class CloseoutSnippetTests(unittest.TestCase):
                     self.assertTrue(link.is_symlink())
                     self.assertFalse(target.exists())
 
+    def test_receipts_never_open_in_search_tree(self):
+        for source in PARKS:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                vault = root / 'vault'
+                vault.mkdir()
+                (root / 'alias').symlink_to(vault)
+                for bad in ('relative', vault/'direct', root/'alias/out', root/'vault/../vault/out'):
+                    for stream in ('RAW_OUT', 'RAW_ERR'):
+                        paths = dict(RAW_OUT=root/'out', RAW_ERR=root/'err')
+                        paths[stream] = bad
+                        result = run_bash(recipe(source, 'LIVE SEARCH'), root,
+                                          NEEDLE='needle', MATCH_MODE='fixed', **paths)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertFalse(list(vault.iterdir()))
+                        self.assertFalse((root/'out').exists())
+                        self.assertFalse((root/'err').exists())
+
     def test_inline_closeout_scans_ignore_user_search_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

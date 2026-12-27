@@ -2802,6 +2802,20 @@ def cmd_build(args: argparse.Namespace) -> int:
         die("capture belongs to a different park generation; recapture for this run")
     evidence = [item for item in captures if item.get("kind") == "evidence"]
     prestate = [item for item in captures if item.get("kind") == "prestate"]
+    strict_review = getattr(args, "check_originals", False)
+    if strict_review:
+        originals = {canonical_path(item["source"], vault) for item in prestate
+                     if item.get("source") and (item.get("passage") or "").strip()
+                     and item["passage"] in item.get("text", "")}
+        for path in local_paths:
+            classification = classifications.get(str(path), {})
+            if path == log or path in created or classification.get("mode") != "semantic":
+                continue
+            media = (classification.get("artifact") or {}).get("media_type", "text/plain")
+            if media and media.startswith(("image/", "audio/", "video/", "application/pdf")):
+                continue
+            if path not in originals:
+                die(f"missing original passage for {path}: capture prestate with this path as --source")
     retained_records = [item for item in captures if item.get("kind") == "record"]
     propagation_items = [item for item in captures if item.get("kind") == "propagation"]
     verifier_items = [item for item in captures if item.get("kind") == "verifier"]
@@ -3137,6 +3151,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_bytes(out, brief.encode("utf-8"))
     brief_manifest = {
+        "require_final_reply": strict_review,
         "schema": 3,
         "completion_binding": 1,
         "run_generation": root.name if (root / "run.json").is_file() else None,
@@ -3380,7 +3395,7 @@ def cmd_record_audit(args: argparse.Namespace) -> int:
         # Reuse-only import: never a completion receipt, and never a widened report.
         report, subset_files, subset_of = subset_import(args.subset_of, args.file or [], audit_root, vault)
     else:
-        report = sys.stdin.read()
+        report = sys.stdin.buffer.read().decode("utf-8") if hasattr(sys.stdin, "buffer") else sys.stdin.read()
     if not report.strip():
         die("audit receipt requires the review report on stdin")
     terminal_state = report_terminal_state(report)
@@ -3398,6 +3413,11 @@ def cmd_record_audit(args: argparse.Namespace) -> int:
         generation = root.name if (root / "run.json").is_file() else None
         if manifest.get("run_generation") != generation:
             die("review brief belongs to a different park generation; run build first")
+        reply = getattr(args, "final_reply", None)
+        if manifest.get("require_final_reply") and not reply:
+            die("supply the assigned reviewer’s full --final-reply")
+        if reply and Path(reply).read_bytes() != report.encode("utf-8"):
+            die("report differs from the reviewer’s final reply")
         files.extend(manifest.get("full_read", []))
         built_at = manifest.get("built_at", built_at)
         if vault is None and isinstance(manifest.get("vault"), str):
@@ -3661,12 +3681,14 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--number", required=True, type=int)
     build.add_argument("--out")
     build.add_argument("--check-dependencies", action="store_true", help="fail if cited local dependencies or remote mutation evidence are missing")
+    build.add_argument("--check-originals", action="store_true", help="require source passages for updated text and an independent final reply at acceptance")
     build.set_defaults(func=cmd_build)
 
     audit = subparsers.add_parser(
         "record-audit", help="record a clean review and cache eligible full-file audits"
     )
     audit.add_argument("--reviewer", required=True)
+    audit.add_argument("--final-reply", help="file containing the assigned reviewer’s complete final response")
     audit.add_argument("--vault")
     audit.add_argument("--from-brief", action="store_true")
     audit.add_argument("--file", action="append")
