@@ -3,7 +3,8 @@
 # Invoked by the /setup-hooks command; safe to run directly.
 #
 #   vault-lock-guard.py  PreToolUse on editor, Bash and Obsidian MCP tools - denies
-#                        vault writes that bypass the locked writers
+#                        note writes that bypass the locked writers; warns on
+#                        media, document and archive copies that do
 #   bash-guard.py        PreToolUse on Bash - denies inline CAS hashes, whole-tree
 #                        staging and self-matching pgrep/pkill -f; warns on rg \|
 #

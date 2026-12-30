@@ -59,6 +59,58 @@ class VaultLockGuard(unittest.TestCase):
     def bash_passed(self, command, cwd=None):
         self.assertPassed('Bash', command=command, cwd=cwd)
 
+    def bash_warned(self, command, cwd=None):
+        out = self.run_hook('Bash', command=command, cwd=cwd)
+        self.assertIsNotNone(out, command)
+        self.assertNotIn('permissionDecision', out)
+        self.assertIn('locked-ingress.sh', out['additionalContext'])
+
+    # Imports: warned, never denied ----------------------------------------------------
+
+    def test_direct_imports_are_warned(self):
+        (self.outside / 'a.mp3').write_text('x')
+        (self.outside / 'shots').mkdir()
+        (self.outside / 'shots/one.png').write_text('x')
+        for command in (
+                'cp talk.m4a "$VAULT_PATH/Notes/"', 'mv export.zip "$VAULT_PATH/Notes/export.zip"',
+                'cp *.mp3 "$VAULT_PATH/Notes/"', 'cp -r shots "$VAULT_PATH/Notes/"',
+                'rsync -a talk.wav "$VAULT_PATH/Notes/"',
+                'adb pull /sdcard/DCIM/IMG_1.jpg "$VAULT_PATH/Notes/"',
+                'adb -s SERIAL pull -a /sdcard/DCIM "$VAULT_PATH/Notes"',
+                'adb exec-out screencap -p > "$VAULT_PATH/Notes/s.png"',
+                'python3 -c "plt.savefig(\'%s/Notes/plot.png\')"' % self.vault):
+            with self.subTest(command=command):
+                self.bash_warned(command)
+        self.bash_warned('adb pull /sdcard/a.jpg', cwd=self.vault)
+
+    def test_locked_imports_exports_and_built_files_stay_silent(self):
+        (self.vault / 'Notes/a.png').write_text('x')
+        for command in (
+                '"%s/locked-ingress.sh" "$VAULT_PATH" talk.m4a "$VAULT_PATH/Notes/talk.m4a"' % SCRIPTS,
+                'cp "$VAULT_PATH/Notes/a.png" /tmp/', 'adb pull /sdcard/a.jpg /tmp/',
+                'adb push "$VAULT_PATH/Notes/a.png" /sdcard/',
+                'mv "$VAULT_PATH/Notes/a.png" "$VAULT_PATH/Notes/b.png"',
+                'cp app.js "$VAULT_PATH/Notes/app.js"', 'adb devices'):
+            with self.subTest(command=command):
+                self.bash_passed(command)
+
+    def test_python_image_saves_beside_notes_are_warned_not_denied(self):
+        notes = self.vault / 'Notes'
+        (notes / 'a.md').write_text('x')
+        for code in ("plt.savefig(os.path.join('%s', 'plot.png'))" % notes,
+                     "img.save(Path('%s') / 'x.png')" % notes,
+                     "out = Path('%s')\nimg.save(out / 'x.png')" % notes,
+                     "plt.savefig(f'%s/{n}.png')" % notes,
+                     "cv2.imwrite('%s/x.jpg', img)" % notes,
+                     "img.save('%s/x.png')" % notes):
+            with self.subTest(code=code):
+                self.bash_warned("python3 - <<'EOF'\n%s\nEOF" % code)
+        self.bash_passed("python3 - <<'EOF'\nmodel.save('%s/x.bin')\nEOF" % notes)
+        self.bash_passed("python3 - <<'EOF'\nplt.savefig('/tmp/x.png')\nEOF")
+
+    def test_a_note_in_the_same_command_is_still_denied(self):
+        self.bash_denied('cp talk.m4a plan.md "$VAULT_PATH/Notes/"')
+
     # Editor and MCP tools -------------------------------------------------------------
 
     def test_editor_tools_into_the_vault_are_denied(self):
@@ -386,7 +438,7 @@ class VaultLockGuard(unittest.TestCase):
         site = self.vault / 'Projects/site'
         site.mkdir(parents=True)
         (site / 'app.js').write_text('x')
-        self.bash_passed('cp /tmp/scan.pdf "$VAULT_PATH/Notes/"')
+        self.bash_warned('cp /tmp/scan.pdf "$VAULT_PATH/Notes/"')
         self.bash_passed('rsync -a build/ "$VAULT_PATH/Projects/site/public/"')
         self.bash_passed('cd "$VAULT_PATH/Projects/site" && npm run build > build.log 2>&1')
         self.bash_passed('sed -i s/a/b/ "$VAULT_PATH/Projects/site/app.js"')

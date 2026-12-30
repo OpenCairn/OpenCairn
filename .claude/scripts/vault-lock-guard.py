@@ -14,6 +14,10 @@ build output and binaries kept in the vault are written by their own tools.
     --remove-source-files on a vault folder, find -delete or -exec rm under
     the vault, truncate, and python code that writes a vault path.
 
+Warns, without denying, when a shell command puts a recording, image, archive or
+other IMPORT_SUFFIXES file straight into the vault: a copy, adb pull, redirection
+or python image save. Another session may be writing the same path.
+
 Passes: the locked writers themselves (WRITERS below), reads, git (its own
 .git writes included), text that merely mentions a vault path, and anything
 it cannot read. Without a usable VAULT_PATH only the Obsidian MCP writes are
@@ -21,7 +25,7 @@ denied, because that server writes nowhere but the vault.
 
 Wire with wire-guard-hooks.sh (see /setup-hooks). Output follows the
 PreToolUse contract: a deny prints hookSpecificOutput.permissionDecision
-"deny" with a reason; a pass prints nothing.
+"deny" with a reason; a warning prints additionalContext; a pass prints nothing.
 """
 import glob
 import json
@@ -85,6 +89,12 @@ UNKNOWN = '\x00'  # stands for the unknowable part of a path
 # Files the shell check protects. Concurrent sessions edit notes; other files in
 # the vault (site code, build output, binaries) are produced by their own tools.
 NOTE_SUFFIXES = ('.md', '.canvas', '.base')
+# Files people import into a vault rather than build there. Copying one in outside the
+# lock is warned about, not denied.
+IMPORT_SUFFIXES = (
+    '.mp3', '.m4a', '.wav', '.flac', '.ogg', '.opus', '.aac', '.mp4', '.mov', '.mkv', '.webm',
+    '.png', '.jpg', '.jpeg', '.heic', '.webp', '.gif', '.tif', '.tiff', '.dng', '.arw',
+    '.pdf', '.epub', '.docx', '.xlsx', '.pptx', '.zip', '.tar', '.gz', '.tgz', '.xz', '.7z')
 NOTE_SCAN_LIMIT = 5000  # entries examined when deciding whether a folder holds notes
 GLOB_FOLDER_LIMIT = 200  # matched folders examined per glob pattern
 GLOB_MARKS = {'*': '\x01', '?': '\x02', '[': '\x03'}  # unquoted glob characters, during expansion
@@ -107,6 +117,24 @@ def is_note(target):
         seen += len(files) + len(_dirs)
         if seen > NOTE_SCAN_LIMIT:
             return True  # too large to rule out; treat as holding notes
+    return False
+
+
+def is_import(source):
+    """True when source is an imported kind of file, or a folder holding one."""
+    if not source:
+        return False
+    if source.lower().endswith(IMPORT_SUFFIXES):
+        return True
+    if UNKNOWN in source or not os.path.isdir(source):
+        return False
+    seen = 0
+    for _root, dirs, files in os.walk(source):
+        if any(name.lower().endswith(IMPORT_SUFFIXES) for name in files):
+            return True
+        seen += len(files) + len(dirs)
+        if seen > NOTE_SCAN_LIMIT:
+            return False
     return False
 
 
@@ -143,6 +171,10 @@ def into(dest, source, is_dir):
 def deny(reason):
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                    'permissionDecisionReason': reason}}
+
+
+def warn(text):
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': text}}
 
 
 def vault_root():
@@ -282,7 +314,8 @@ def obsidian_reason(tool, data):
 
 
 def python_writes(code, scope):
-    """Vault paths a python snippet writes, by literal path or a variable bound to one."""
+    """Vault paths a python snippet writes, and those it saves images to, by literal path or a
+    variable bound to one."""
     found = []
     literals = {}
     for m in re.finditer(r'''\b([A-Za-z_]\w*)\s*=\s*(?:Path\(\s*)?[rbf]?(['"])(.+?)\2(?=\s*\)?\s*(?:$|[;#]))''', code, re.M):
@@ -321,7 +354,14 @@ def python_writes(code, scope):
         name = re.search(r'''\.\w+(?=['"][\s)]*\Z)''', m.group(2))
         if not name or name.group().lower() in NOTE_SUFFIXES:
             found.append(judge(m.group(2)))
-    return [f for f in found if f]
+    # judge() keeps only the leading folder of a joined path, so an image save is recognised
+    # by the suffix that ends its argument. It is an import: warned about, never denied.
+    imports = []
+    for m in re.finditer(r'''(?:\.(?:save|savefig|imsave)|\bimwrite)\(''' + arg, code):
+        name = re.search(r'''\.\w+(?=['"][\s)]*\Z)''', m.group(1))
+        if name and name.group().lower() in IMPORT_SUFFIXES:
+            imports.append(judge(m.group(1)))
+    return [f for f in found if f], [f for f in imports if f]
 
 
 def command_findings(cmd, scope):
@@ -414,6 +454,14 @@ def command_findings(cmd, scope):
         dest_path = scope.path(dest)
         dest_dir = (target_dir is not None or len(sources) > 1 or dest.endswith('/')
                     or (dest_path is not None and os.path.isdir(dest_path)))
+        if dest_in:
+            for s in sources:
+                if prog == 'mv' and scope.in_vault(s):
+                    continue  # a move inside the vault imports nothing
+                matches = scope.glob(globbed[s], True) if s in globbed else None
+                source = next((m for m in matches or [scope.path(s) or s] if is_import(m)), None)
+                if source:
+                    findings.append(('import', prog, into(dest_path, source, dest_dir)))
         if prog == 'mv' or dest_in:
             recursive = prog == 'mv' or {'-r', '-R', '-a', '--recursive', '--archive'} & set(opts)
             sources = expanded(sources, anywhere=dest_in, folders=bool(recursive))
@@ -430,6 +478,13 @@ def command_findings(cmd, scope):
         elif dest_in:
             findings.extend(('copy', prog, into(dest_path, s, dest_dir), scope.path(s))
                             for s in sources)
+    elif prog == 'adb' and 'pull' in args:
+        paths = [a for a in args[args.index('pull') + 1:] if a not in ('-a', '-p', '-q', '-Z')]
+        if '-z' in paths:
+            del paths[paths.index('-z'):paths.index('-z') + 2]
+        dest = paths[-1] if len(paths) > 1 else '.'
+        if paths and scope.in_vault(dest):
+            findings.append(('import', 'adb pull', scope.path(dest)))
     elif prog == 'tee':
         for operand in sh.options_and_operands(args)[1]:
             hit('text', 'tee', operand)
@@ -482,8 +537,9 @@ def command_findings(cmd, scope):
             if code is None:
                 code = next((w.text for op, w in cmd.redirs if op == '<<<'), None)
         if code:
-            for target in python_writes(code, scope):
-                findings.append(('text', 'python code', target))
+            writes, imports = python_writes(code, scope)
+            findings.extend(('text', 'python code', target) for target in writes)
+            findings.extend(('import', 'python image save', target) for target in imports)
     elif prog in SHELLS and sh.shell_c_body(args, prog) is not None:
         # The inner shell is a child process: its cd and assignments do not come back.
         saved = scope.cwd, dict(scope.vars)
@@ -532,11 +588,19 @@ def check(event):
             findings = bash_findings(command, Scope(vault, cwd))
         except (sh.ParseError, RecursionError):
             return None
+        imports = [f for f in findings if f[0] == 'import' or (
+            f[0] == 'text' and f[2] and f[2].lower().endswith(IMPORT_SUFFIXES))]
+        findings = [f for f in findings if f[0] != 'import']
         # A copied folder counts when the source folder holds notes.
         findings = [f[:3] for f in findings
                     if is_note(f[2]) or (len(f) > 3 and f[3] and is_note(f[3]))]
         if not findings:
-            return None
+            if not imports:
+                return None
+            _kind, what, target = imports[0]
+            return warn('Vault write lock: %s puts "%s" into the vault outside the lock, so it can '
+                        'overwrite another session\'s work. Write to a folder outside the vault '
+                        'first. %s' % (what, target.replace(UNKNOWN, '...'), FIX_COPY))
         lines, kinds = [], []
         for kind, what, target in findings:
             line = '%s on "%s"' % (what, target.replace(UNKNOWN, '...'))
@@ -556,7 +620,7 @@ def main():
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
         return 0  # an unreadable event is not evidence of a vault write
     if reason:
-        print(json.dumps(deny(reason)))
+        print(json.dumps(reason if isinstance(reason, dict) else deny(reason)))
     return 0
 
 

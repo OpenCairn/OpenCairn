@@ -75,7 +75,8 @@ set — each snapshot is **one extra turn**, wasted entirely on a session that n
 
 ## What the guard hooks do
 
-Two `PreToolUse` checks that refuse a tool call before it runs and say what to do instead.
+Two `PreToolUse` checks that refuse a tool call before it runs, or in a few cases only warn, and
+say what to do instead.
 They exist because written rules alone did not stop these mistakes from recurring:
 
 - `vault-lock-guard.py` (on `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash` and the
@@ -88,7 +89,9 @@ They exist because written rules alone did not stop these mistakes from recurrin
   `rsync --delete` or `--remove-source-files` and `find -delete`/`-exec rm` on a folder
   holding notes, and python code that writes a vault path. Writes to other files kept in the
   vault (site code, HTML, JSON, scripts, notebooks, build output, binaries) pass, from the
-  editor tools and the shell alike. The refusal names the writer to use
+  editor tools and the shell alike, except that a shell command putting a recording, image, PDF,
+  office document or archive straight into the vault (a copy, `adb pull`, redirection or python
+  image save) gets a warning that does not block it. The refusal names the writer to use
   (`locked-edit.sh`, `locked-ingress.sh` for new files including binaries, `--move` for
   renames). The locked writers themselves, reads, git, and text that merely mentions a vault
   path pass. Without a usable `VAULT_PATH` it checks only the Obsidian tools.

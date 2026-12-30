@@ -1539,6 +1539,15 @@ def retained_result_failed(item: dict) -> bool:
     return result_failed(event)
 
 
+def encodable(value: str) -> bool:
+    """False for text cut off mid-character, which JSON carries as a lone surrogate."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def tool_id(value: object) -> str:
     return value if isinstance(value, str) and value.strip() else ""
 
@@ -1583,6 +1592,7 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 inputs.setdefault(key, {})["legacy"] = None
     seen = {(item.get("call_id"), item.get("raw_sha256")) for item in records}
     added = 0
+    damaged = []
     with transcript.open("rb") as handle:
         for line_number, raw_line in enumerate(handle, 1):
             try:
@@ -1627,25 +1637,32 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
                 raw_digest, raw_path = write_snapshot(root, raw_line)
                 if (ident, raw_digest) in seen:
                     continue
-                sources = tool_sources(parent.get("arguments"), output)
-                requested_sources = tool_sources(parent.get("arguments"), {})
+                # Keep the raw event, but never let damaged text or a damaged path support a claim.
+                usable = encodable(body)
+                if not usable:
+                    damaged.append(f"{ascii(ident)} at line {line_number}")
+                sources = [s for s in tool_sources(parent.get("arguments"), output) if encodable(s)]
+                requested_sources = [s for s in tool_sources(parent.get("arguments"), {}) if encodable(s)]
                 entry = {"call_id": ident, "parent_call_id": parent.get("id"),
                          "tool": call["name"], "source_tool": parent["name"], "is_error": failed,
                          "sources": sources, "requested_sources": requested_sources,
                          "raw_sha256": raw_digest, "raw_path": str(raw_path),
                          "transcript": str(transcript), "line": line_number,
-                         "metadata_only": not bool(body.strip()) or body.strip() in sources or bool(match), "support": []}
+                         "metadata_only": not usable or not bool(body.strip()) or body.strip() in sources or bool(match),
+                         "support": []}
+                if not usable:
+                    entry["unusable"] = "incomplete character"
                 entry["identity"] = "bound" if bound else "unbound"
                 if "cell_id" in call:
                     entry["cell_id"] = call["cell_id"]
                 # Keep decoded text as an immutable index for passage checks; the
                 # original JSON line remains available byte-for-byte beside it.
-                body_digest, body_path = write_snapshot(root, body.encode("utf-8"))
+                body_digest, body_path = write_snapshot(root, body.encode("utf-8", "replace"))
                 entry.update(text_path=str(body_path), text_sha256=body_digest)
                 origin = parent.get("arguments")
                 if not isinstance(origin, str):
                     origin = json.dumps(origin, ensure_ascii=False)
-                entry["invocation"] = origin
+                entry["invocation"] = origin.encode("utf-8", "replace").decode("utf-8")
                 requested = parent.get("arguments")
                 entry["direct_read"] = bool(
                     parent["name"].casefold() in ("read", "read_file", "webfetch")
@@ -1721,6 +1738,9 @@ def cmd_capture_tools(args: argparse.Namespace) -> int:
         supported.add(identity)
     if resolved:
         atomic_json(index_path, index)
+    if damaged:
+        print("Unusable results (incomplete character; raw event kept, cannot support a claim): "
+              + "; ".join(damaged))
     print(f"Tool source index: {index_path}; returns added {added}; total {len(records)}; supported claims {len(claims)}")
     return 0
 

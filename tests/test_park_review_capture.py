@@ -937,6 +937,24 @@ class TargetedCompletionTests(unittest.TestCase):
     def returned(ident, output="Blue spruce."):
         return {"type": "function_call_output", "call_id": ident, "output": output}
 
+    def test_result_cut_off_mid_character_does_not_block_later_results(self):
+        events = [self.read_call("cut"), self.returned("cut", "Blue spruce.\ud83d"),
+                  self.read_call("whole"), self.returned("whole", "Green cedar.")]
+        transcript = self.base / "cut.jsonl"
+        transcript.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        result = self.run_review("capture-tools", "--transcript", str(transcript))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("'cut' at line 2", result.stdout)
+        records = json.loads((self.root / "tool-source-index.json").read_text())["records"]
+        self.assertEqual([r.get("unusable") for r in records], ["incomplete character", None])
+        self.assertIn(b"\\ud83d", Path(records[0]["raw_path"]).read_bytes())
+        for passage, expected in (("Blue spruce.", 1), ("Green cedar.", 0)):
+            claims = self.base / "claims.json"
+            claims.write_text(json.dumps([{"source": "/fixture/two", "passage": passage}]))
+            result = self.run_review("capture-tools", "--transcript", str(transcript),
+                                     "--claims-file", str(claims))
+            self.assertEqual(bool(result.returncode), bool(expected), result.stdout + result.stderr)
+
     def test_identity_conflict_retains_raw_and_allows_new_retry(self):
         rows = [self.read_call("r", "/fixture/one"), self.read_call("r"), self.returned("r")]
         for fields in ({}, {"call_id": "r"}, {"provenance": "secondary"}):
