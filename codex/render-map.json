@@ -142,8 +142,8 @@
     "park": {
       "source": ".claude/commands/park.md",
       "render": "codex/skills/park/SKILL.md",
-      "source_sha256": "f0c07718d12e54450547607e1d6af6b28b117ab9f18bae08c9b80fbbc86315fd",
-      "render_sha256": "c03b83aa2b8b7d5404cf70c02ac013084da0449caf9904cd6ae94ed3ec87ac39"
+      "source_sha256": "7310b89c5f14cf63aa41602f73f43937d00b63a79783268049d877db8d054ebe",
+      "render_sha256": "fe48a16fc36e940d7bb6b73e2c9422fce0f1266b78d02a8a7e0756324813be0d"
     },
     "pickup": {
       "source": ".claude/commands/pickup.md",

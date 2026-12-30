@@ -46,6 +46,10 @@ def run_bash(script: str, root: Path, **values: str) -> subprocess.CompletedProc
     if 'lib-session.sh' in script and not lib.exists():
         lib.parent.mkdir(parents=True, exist_ok=True)
         lib.write_bytes((ROOT/'.claude/scripts/lib-session.sh').read_bytes())
+    if 'park-mask-hits.py' in script:
+        mask = root/'vault/.claude/scripts/park-mask-hits.py'
+        mask.parent.mkdir(parents=True, exist_ok=True)
+        mask.write_bytes((ROOT/'.claude/scripts/park-mask-hits.py').read_bytes())
     env['TMPDIR'] = str(root)
     return subprocess.run(['bash', '-c', script.replace('{VAULT}', str(root/'vault'))], cwd=root, env=env, text=True, capture_output=True, timeout=20)
 
@@ -420,7 +424,7 @@ class CloseoutSnippetTests(unittest.TestCase):
                         result = run_bash(recipe(source, 'LIVE SEARCH'), root,
                                           NEEDLE='needle', MATCH_MODE='fixed', **paths)
                         self.assertEqual(result.returncode, 2, result.stderr)
-                        self.assertFalse(list(vault.iterdir()))
+                        self.assertEqual([p.name for p in vault.iterdir()], ['.claude'])  # the installed filter only
                         self.assertFalse((root/'out').exists())
                         self.assertFalse((root/'err').exists())
 
@@ -561,7 +565,7 @@ class CloseoutSnippetTests(unittest.TestCase):
             self.assertIn("each new-entity search adds the LIVE SEARCH block's media `--iglob`", text)
             globs = re.findall(r"--iglob ('[^']+')", recipe(source, 'LIVE SEARCH'))
             self.assertEqual(len(globs), 1, f'{source}: the media exclusion must stay one copyable argument')
-            command = re.search(r"`(rg [^`]*'<distinctive name>' \.)`", text).group(1)
+            command = re.search(r"pipefail; (rg [^`]*'<distinctive name>' \.) \|", text).group(1)
             argv = shlex.split(command.replace("'<distinctive name>'", "'Subject Phrase'"))
             argv[argv.index('--'):argv.index('--')] = ['--iglob', *shlex.split(globs[0])]
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
@@ -580,8 +584,8 @@ class CloseoutSnippetTests(unittest.TestCase):
         for source in PARKS:
             text = source.read_text(encoding='utf-8')
             commands = {
-                'name': (re.search(r"`(rg [^`]*'<distinctive name>' \.)`", text), "'<distinctive name>'", "'Subject Phrase'"),
-                'variant': (re.search(r"`(rg [^`]*'word\[-_ \]\?word' \.)`", text), "'word[-_ ]?word'", "'subject[-_ ]?phrase'"),
+                'name': (re.search(r"pipefail; (rg [^`]*'<distinctive name>' \.) \|", text), "'<distinctive name>'", "'Subject Phrase'"),
+                'variant': (re.search(r"pipefail; (rg [^`]*'word\[-_ \]\?word' \.) \|", text), "'word[-_ ]?word'", "'subject[-_ ]?phrase'"),
             }
             for label, (match, placeholder, needle) in commands.items():
                 with self.subTest(source=source, command=label), tempfile.TemporaryDirectory() as tmp:

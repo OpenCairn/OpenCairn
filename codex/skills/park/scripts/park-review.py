@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -1781,6 +1782,17 @@ RG_NON_LINE_LONG = {"--no-line-number", "--no-filename", "--count", "--count-mat
                     "--heading", "--pretty"}
 
 
+SECRET_MASK = b"[possible secret masked]"
+
+
+def load_masker(vault: Path):
+    """The filter that masked the search, or None: its hits then count as stale."""
+    script = vault / ".claude/scripts/park-mask-hits.py"
+    if not script.is_file():
+        return None
+    return runpy.run_path(str(script))["mask_record"]
+
+
 def stale_propagation_hits(row: dict) -> list[str]:
     """Name each hit line of a final search that no longer occurs in its file.
 
@@ -1819,6 +1831,7 @@ def stale_propagation_hits(row: dict) -> list[str]:
         return []
     cwd = Path(row["cwd"])
     wanted: dict[Path, dict[bytes, tuple[str, int]]] = {}
+    hidden: dict[Path, dict[int, tuple[bytes, str]]] = {}
     with Path(row["stdout"]["path"]).open("rb") as handle:
         for raw in handle:
             record = raw[:-1] if raw.endswith(b"\n") else raw
@@ -1836,9 +1849,17 @@ def stale_propagation_hits(row: dict) -> list[str]:
                 # A colon-delimited name is ambiguous; prefer the split naming a file.
                 splits = [s for s in splits if (cwd / os.fsdecode(s[0])).is_file()] or splits[:1]
             name, line, text = splits[0]
-            wanted.setdefault(cwd / os.fsdecode(name), {}).setdefault(text, (os.fsdecode(name), line))
+            path = cwd / os.fsdecode(name)
+            texts = wanted.setdefault(path, {})
+            if SECRET_MASK in text:
+                hidden.setdefault(path, {})[line] = (text, os.fsdecode(name))
+            else:
+                texts.setdefault(text, (os.fsdecode(name), line))
     stale = []
+    masker = load_masker(cwd) if hidden else None
+    needle = row["needle"].casefold()
     for path, texts in wanted.items():
+        masked = hidden.get(path, {})
         if path.is_file():
             with path.open("rb") as handle:
                 prefix = handle.read(3)
@@ -1852,11 +1873,20 @@ def stale_propagation_hits(row: dict) -> list[str]:
                     if prefix.startswith(codecs.BOM_UTF8):
                         handle.seek(len(codecs.BOM_UTF8))
                     current_lines = handle
-                for raw in current_lines:
-                    texts.pop(raw[:-1] if raw.endswith(b"\n") else raw, None)
-                    if not texts:
+                for number, raw in enumerate(current_lines, 1):
+                    current = raw[:-1] if raw.endswith(b"\n") else raw
+                    texts.pop(current, None)
+                    # Different secrets mask alike, so a masked hit must still sit on its own
+                    # line, hold the needle and mask to the same text. A shifted line is rerun.
+                    if masker and number in masked:
+                        lead, line_text = f"{path}\0{number}:", current.decode("utf-8", "surrogateescape")
+                        record = masker(lead + line_text)[len(lead):].encode("utf-8", "surrogateescape")
+                        if needle in line_text.casefold() and record == masked[number][0]:
+                            del masked[number]
+                    if not texts and not masked:
                         break
         stale.extend(f"{name}:{line}" for name, line in texts.values())
+        stale.extend(f"{name}:{line}" for line, (_text, name) in masked.items())
     return stale
 
 

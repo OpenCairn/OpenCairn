@@ -1216,6 +1216,31 @@ class TargetedCompletionTests(unittest.TestCase):
         self.assertIn("stale propagation receipt: 'task X' ./doc.md:3", result.stderr)
         self.assertIn("rerun this needle", result.stderr)
 
+    def test_masked_hit_stays_fresh_until_its_visible_text_changes(self):
+        doc = self.vault / "doc.md"
+        scripts = self.vault / ".claude/scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(__file__).parents[1] / ".claude/scripts/park-mask-hits.py", scripts)
+        doc.write_text("- [ ] task X, password: made-up1\n", encoding="utf-8")
+        self.capture_task_search(b"./doc.md:1:- [ ] task X, password: [possible secret masked]\n")
+        self.build()
+        # Two hits with different secrets mask alike; deleting one still counts as a change.
+        doc.write_text("- [ ] task X, password: made-up1\n- [ ] task X, password: made-up2\n", encoding="utf-8")
+        hit = b"- [ ] task X, password: [possible secret masked]\n"
+        self.capture_task_search(b"./doc.md:1:" + hit + b"./doc.md:2:" + hit)
+        self.build()
+        doc.write_text("- [ ] task X, password: made-up2\n", encoding="utf-8")
+        result = self.run_review("build", "--vault", str(self.vault), "--session-log", str(self.log),
+                                 "--number", "1")
+        self.assertIn("stale propagation receipt", result.stderr)
+        # Another line that merely starts and ends the same way does not stand in for it.
+        doc.write_text("- [ ] task X, password: \n- [x] task X, password: made-up1\n", encoding="utf-8")
+        result = self.run_review("build", "--vault", str(self.vault), "--session-log", str(self.log),
+                                 "--number", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stale propagation receipt", result.stderr)
+        self.assertNotIn("made-up1", result.stderr)
+
     def test_bom_encoded_search_lines_remain_fresh_and_detect_changed_text(self):
         if shutil.which("rg") is None:
             self.skipTest("ripgrep is required for the transcoding control")

@@ -1581,8 +1581,8 @@ class PreservedMoveReceiptTests(unittest.TestCase):
         self.assertEqual(self.import_move().returncode, 0)
         scripts = self.vault / ".claude/scripts"
         scripts.mkdir(parents=True)
-        shutil.copy2(HELPER.parents[4] / ".claude/scripts/park-verify.sh",
-                     scripts / "park-verify.sh")
+        for name in ("park-verify.sh", "park-mask-hits.py"):
+            shutil.copy2(HELPER.parents[4] / ".claude/scripts" / name, scripts / name)
         log = self.vault / "log.md"
         log.write_text(
             "# Sessions\n\n## Session 1 - Fixture\n\n"

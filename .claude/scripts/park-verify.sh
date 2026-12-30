@@ -121,6 +121,7 @@ set -euo pipefail
 usage() { echo "Usage: $0 <vault> <session-log> <N> [--ident STR]... [--touched PATH]... [--search-receipts DIR]... [--conflict-checked PATH]..." >&2; exit 1; }
 [ $# -ge 3 ] || usage
 VAULT="$1"; LOG="$2"; N="$3"; shift 3
+MASK_HITS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/park-mask-hits.py"
 case "$N" in ''|*[!0-9]*) usage ;; esac
 
 # --- path normalisation ------------------------------------------------------
@@ -1315,7 +1316,7 @@ for t in "${TOUCHED[@]:-}"; do
     # "=" (Obsidian's highlight form, "==- [ ] item=="). Both were
     # flagged repeatedly against content the session never touched, and neither
     # can be "fixed" without corrupting the file.
-    j=$(grep -nE '[^[:space:]=`]- \[[ x]\]' "$t" | head -3 || true)
+    j=$({ grep -nE '[^[:space:]=`]- \[[ x]\]' "$t" || true; } | head -3 | python3 "$MASK_HITS" --file "$t" || echo '(line hidden: secret masking failed)')
     [ -n "$j" ] && LINT_HITS="$LINT_HITS$t joined-list: $j; "
     b=$(awk 'NF{n=0;next}{n++} n==3{print FNR": 3+ blank lines"; exit}' "$t" || true)
     [ -n "$b" ] && LINT_HITS="$LINT_HITS$t $b; "
@@ -1365,14 +1366,16 @@ for ident in "${IDENTS[@]:-}"; do
         # Classify where the ident sits, then excerpt. A line takes its strongest
         # occurrence; one the classifier cannot locate stays "text".
         # A missing or broken encoder must not erase a real unchecked match.
-        if ! h=$(printf '%s\n' "$h" | python3 -c 'import re, sys
-ident = sys.argv[1]
+        # Classify the real line, then mask likely secrets: this report reaches transcripts and briefs.
+        if ! h=$(printf '%s\n' "$h" | python3 -c 'import re, runpy, sys
+ident, source, script = sys.argv[1:]
+mask_record = runpy.run_path(script)["mask_record"]
 pattern = re.compile(re.escape(ident), re.IGNORECASE)
 rank = {"word-part": 0, "link-target": 1, "link": 2, "text": 3}
 def word_char(c):
     return c.isascii() and c.isalnum()
 for raw in sys.stdin.buffer:
-    line = raw.decode("utf-8", errors="backslashreplace").rstrip("\n")
+    line = raw.decode("utf-8", errors="surrogateescape").rstrip("\n")
     body = line.partition(":")[2]
     kinds = ["text"] * len(body)
     for m in re.finditer(r"\[\[([^\]]*)\]\]", body):
@@ -1398,8 +1401,9 @@ for raw in sys.stdin.buffer:
             kind = max(set(kinds[a:b]), key=rank.get)
         if best is None or rank[kind] > rank[best]:
             best = kind
-    sys.stdout.buffer.write(((best or "text") + "\t" + line[:100] + "\n").encode("utf-8"))' "$ident"); then
-            fail closure "UTF-8 excerpt conversion failed for $t"
+    shown = mask_record(line, source).encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")[:100]
+    sys.stdout.buffer.write(((best or "text") + "\t" + shown + "\n").encode("utf-8"))' "$ident" "$t" "$MASK_HITS"); then
+            fail closure "UTF-8 excerpt conversion or secret masking failed for $t"
             echo "RESULT: FAIL ($FAILS fail, $REVIEWS review)"
             exit 1
         fi
