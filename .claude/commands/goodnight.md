@@ -181,7 +181,7 @@ Output: `✓ No stranded work product` or `🔧 Migrated N item(s): [paths]`.
 
 ### 8. Generate Daily Report
 
-Create file at `{VAULT}/06 Archive/OpenCairn/Daily Reports/YYYY-MM-DD.md` through the canonical locked writer (§5), preserving an existing report on catch-up.
+Run the **Completion check** below before copying any checkmarks. Create `{VAULT}/06 Archive/OpenCairn/Daily Reports/YYYY-MM-DD.md` via §5 (`--replace-whole MISSING`). On resume or catch-up extend the existing report from a fresh snapshot. Never recapture a routed or collapsed day.
 
 **Include the goodnight session itself as the last numbered entry in the Sessions list.** The goodnight session log entry is written later (Step 14), but the Daily Report is the user-facing day index and should enumerate every session — including the goodnight close-out itself. Plan the topic/outcome line at Step 8 to match the entry you'll write at Step 14 so the two stay in sync. The reorder constraint (Step 8 before Step 14) is non-negotiable because Step 14's `### Files Created` references the Daily Report path — the Daily Report must exist on disk first.
 
@@ -190,7 +190,7 @@ Create file at `{VAULT}/06 Archive/OpenCairn/Daily Reports/YYYY-MM-DD.md` throug
 
 ## Today's Plan
 
-[Include today's day section from This Week.md here (the `## [Day] [DD] [Mon]` heading and all items under it). Convert any `- [ ]` to plain `- ` bullets and any `- [x]` to `- ✓` — the daily report is an archival record, not a task SSOT. Keep checkboxes on live task surfaces, not in this archival copy. If This Week.md doesn't exist or today falls outside the date range, omit this section.]
+[Include today's day section from This Week.md here (the `## [Day] [DD] [Mon]` heading and all items under it). Convert any `- [ ]` to plain `- ` bullets and only checks evidenced for this day to `- ✓` — the daily report is an archival record, not a task SSOT. Keep checkboxes on live task surfaces, not in this archival copy. If This Week.md doesn't exist or today falls outside the date range, omit this section.]
 
 ## Sessions
 1. [Topic] — [outcome]
@@ -215,7 +215,134 @@ N. **Goodnight: [Brief Topic Summary]** — [one-line outcome matching the Step 
 - Previous: [[06 Archive/OpenCairn/Daily Reports/YYYY-MM-DD]] (yesterday if exists)
 ```
 
-**Task origin and completion evidence:** before moving or collapsing a task block, retain its stable action text, source day and any explicit completion-day source. Consult the closing session's Next Steps/Pickup for keep-open conditions before ticking from a summary; default to carrying intact. A checked item carried as progress context is not newly completed on its destination day. For catch-up, inspect later day sections for an explicitly sourced completion belonging to the caught-up day and reconcile that action's report/copy only with that evidence; do not infer a date from a checkbox, file timestamp or section placement. Preserve uncertain context and report its date as unknown rather than shifting it into a guessed day.
+#### Completion check (nightly and catch-up)
+
+Before capturing the plan, read **all** This Week day sections, including ticks under summaries, future dates and the year boundary. Inventory each real checked leaf by full action, links, parent, occurrence and scheduled date. Resolve dates against the window with `date -d`. Read the linked session's outcome and Next Steps/Pickup, including late sessions even if already indexed. Accept only explicit user confirmation of the occurrence and done day, a session establishing both, or note history (`git -C "{VAULT}" log -p -- "01 Now/This Week.md"`) showing that exact open→checked change on an unambiguous local day. A mention, stale open status, copied check, batch save spanning days, mtime, placement or tick alone cannot date it. Honour explicit corrections. Preserve pending conditions. Never merge recurrences by wording. Leave unresolved/conflicting cases in place and emit `Missing: [action, scheduled day] — [date or match unclear]`.
+
+Set the cutoff to Step 1's day nightly, the iteration day in C1, yesterday in C2. Include earlier completions even outside C1's window. Leave later work alone (including this morning's). Keep mixed open blocks and carried progress intact per Step 9. Do not extract their ticks or treat progress as another completion. In a fresh report capture undated or carried checks as plain leaves with a continuation explaining their status, without a leading ✓. Credit only the evidenced day. Do not remove ordinary same-day ticks from a verbose plan before Step 10.
+
+After saving the pre-routing report, reconcile each occurrence against **its done date's report**. This is the sole exception to a frozen plan. Reuse the same plan leaf (mark it ✓ if needed), otherwise insert one `- ✓` under `### Finished ahead of [planned day]` for early work or `### Finished` for a loose same-day outcome. Keep it inside the copied day before Sessions. A summary or session mention alone is not a counted leaf. Preserve all links and continuation text. Check for an existing occurrence even with different wording. Never rebuild a closed plan from This Week. If the destination, match or evidence is unsafe, retain the source and flag it.
+
+For early or loose standalone ticks outside mixed blocks use the recipe below twice per occurrence. Stage a private scratch JSON file `DECISION` with ISO `done`, `planned`, `through` (cutoff), `proof` (user, session or history), `citation` (dated evidence including ISO done day), literal source `heading` and `tick`, and `week_sha`, `report_sha` (SHA-256 of reviewed bytes). Set `keep` to the plain schedule line retaining any fixed time and plan link, otherwise empty. Set `leaf` to the exact existing plan bullet after confirming identity and full details, or null for a new occurrence. On retry explicitly match a landed row as `leaf`. Never select a different recurrence to resolve a collision. For fenced files, multiline or complex matches use the same sequence with reviewed exact splices via §5 `--replace-whole` against each snapshot hash.
+
+1. Run Step 10's counter on the original destination report and log. Set `PHASE=report` and run the recipe. Inspect the saved plan and verify exactly one correct closed leaf. Run Step 10's counter on that report and log and show the result. Check the closed delta (+1 for a new or newly closed leaf, zero on reuse) and total (+1 only for a new leaf). Stop on any mismatch.
+2. For an already collapsed destination include `summary` as [old, new] full lines per Step 10, even if identical. Run the recipe with `PHASE=week`, the verified report's new hash and the **original** week hash. Recheck the evidence and log immediately before and after. For a verbose destination finish Step 10 after routing. Never strip context needed by open work. Apply §5 postchecks after each write.
+
+<!-- BEGIN FINISHED TASKS -->
+```bash
+python3 - "${DECISION:?}" "${PHASE:?}" <<'PY'
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+import json, os, re, subprocess, sys
+
+def require(ok, reason):
+    if not ok:
+        sys.exit("STOP: " + reason)
+
+def snapshot(path, key):
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == d[key], "changed " + path.name)
+    return data.decode("utf-8")
+
+def unique(lines, value):
+    require(value and lines.count(value) == 1, "missing or ambiguous line: " + value)
+    return lines.index(value)
+
+def section(lines, start):
+    return next((i for i in range(start, len(lines))
+                 if re.match(r"^ {0,3}#{1,2}(?:\s|$)|^---\s*$", lines[i])), len(lines))
+
+def standalone(lines, pos):
+    after = next((x for x in lines[pos+1:] if x.strip()), "")
+    require(not after.startswith((" ", "\t")), "inspect continuation or children")
+
+def matches(heading, day):
+    return re.match(r"^## [^\w]*" + day.strftime("%a") + r"[a-z]* 0?" + str(day.day)
+                    + day.strftime(" %b") + r"[a-z]*\b(?: " + str(day.year) + r"\b|(?! \d{4}\b))", heading)
+
+def save(path, key, text):
+    if snapshot(path, key) != text:
+        subprocess.run([root/".claude/scripts/locked-edit.sh", path, "--replace-whole", d[key]],
+                       input=text.encode(), check=True)
+    require(path.read_bytes() == text.encode(), "verify " + path.name)
+
+d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+phase = sys.argv[2]
+require(phase in ("report", "week"), "unknown phase")
+done, planned, through = (date.fromisoformat(d[k]) for k in ("done", "planned", "through"))
+require(d.get("proof") in ("user", "session", "history") and str(done) in d.get("citation", ""),
+        "missing completion evidence")
+require(done <= through, "leave later completion in place")
+root = Path(os.environ["VAULT_PATH"]).resolve(strict=True)
+week = root/"01 Now/This Week.md"
+report = root/f"06 Archive/OpenCairn/Daily Reports/{done}.md"
+w = snapshot(week, "week_sha").split("\n")
+r = snapshot(report, "report_sha").split("\n")
+require(not any(re.match(r"\s*(`{3,}|~{3,})", line) for line in w+r), "inspect fences manually")
+require(matches(d["heading"], planned), "wrong scheduled day")
+tick = d["tick"]
+require(tick.startswith("- [x] ") and tick[6:].strip(), "expected standalone tick")
+start = unique(w, d["heading"]) + 1
+i = start + unique(w[start:section(w, start)], tick)
+standalone(w, i)
+plan = [j for j, line in enumerate(r) if re.fullmatch(r"## Today['’]s Plan\s*", line)]
+require(len(plan) == 1, "ambiguous plan")
+day = next(j for j in range(plan[0]+1, len(r)) if r[j].strip())
+require(matches(r[day], done), "missing copied day")
+end = section(r, day+1)
+body = r[day+1:end]
+row = "- ✓ " + tick[6:]
+leaf = d["leaf"]
+label = "### Finished"
+if done < planned:
+    label += " ahead of " + planned.strftime("%a %d %b %Y")
+if leaf is not None:
+    require(leaf.startswith("- ") and not leaf.startswith(("- [ ]", "- [x]")), "expected plan bullet")
+    closed = leaf if leaf.startswith("- ✓ ") else "- ✓ " + leaf[2:]
+    pos = unique(body, closed if phase == "week" else leaf)
+    standalone(body, pos)
+    body[pos] = closed
+    unique(body, closed)
+elif row in body:
+    pos = unique(body, row)
+    require(phase == "week" and pos == unique(body, label)+1, "verify existing occurrence as leaf")
+    standalone(body, pos)
+else:
+    require("- " + tick[6:] not in body, "inspect existing occurrence")
+    if label in body:
+        pos = unique(body, label)
+        standalone(body, pos)
+        body.insert(pos+1, row)
+    else:
+        body.extend(([""] if body and body[-1] else []) + [label, row, ""])
+r[day+1:end] = body
+target = "\n".join(r)
+if phase == "report":
+    snapshot(week, "week_sha")
+    save(report, "report_sha", target)
+    snapshot(week, "week_sha")
+    print("Verified report sha256:", sha256(target.encode()).hexdigest())
+else:
+    require(snapshot(report, "report_sha") == target, "completion absent from report")
+    link = f"[[06 Archive/OpenCairn/Daily Reports/{done}|"
+    if "summary" in d or any(link in line for line in w):
+        require("summary" in d, "verify collapsed summary")
+        old, new = d["summary"]
+        require(link in old and link in new and "\n" not in new, "wrong summary")
+        j = unique(w, old)
+        require(j != i and new.count(link) == 1, "ambiguous summary")
+        w[j] = new
+    keep = d["keep"]
+    require("\n" not in keep and not re.match(r"\s*- \[", keep), "expected plain schedule")
+    w[i:i+1] = [keep] if keep else []
+    save(week, "week_sha", "\n".join(w))
+    snapshot(report, "report_sha")
+PY
+```
+<!-- END FINISHED TASKS -->
+
+On any conflict or failed readback stop that edit, retain both snapshots, re-read both files and re-evaluate the evidence. Never just refresh hashes. On restart scan again, reuse verified leaves, repair stale summaries from the report and finish only missing edits. If a concurrent change invalidated a landed edit, reconcile that exact occurrence under §5 before continuing. Never remove the source on an unverified write. If the source changed after the report landed, check for a competing successful transfer before reversing only an unsupported amendment.
 
 **`## Blockers` is carried, not re-derived.** Start from the `## Blockers` list of the newest daily report dated before this one (by the date in its filename, never mtime) and copy each line byte-identical — a reworded blocker reads as a new one and loses its history. Delete a line only when this day's session log or the user shows it closed; add only blockers this day's session log or Step 7 surfaced. With no earlier report, build the list from those sources alone.
 
@@ -225,6 +352,8 @@ mkdir -p "{VAULT}/06 Archive/OpenCairn/Daily Reports"
 ```
 
 ### 9. Route undone items from past day sections
+
+**Completion check first.** Verify Step 8 for the source and destination before moving blocks, including when called by window maintenance. Keep unresolved ticks and separate recurrences in place. Carry mixed blocks intact with their progress. Defer collapse and trim for any unaccounted source, including a changed or newly arrived tick. Report the hold to the caller.
 
 **Carry-forward entry point / source of truth.** Accept source day sections and a destination day from the caller. For nightly close-out, default to today’s and earlier verbose sections, with tomorrow as the destination. Catch-up callers supply the missed day’s section and today as the destination.
 
@@ -244,7 +373,9 @@ Also check for sub-sections scoped to a future day. Move the entire sub-section 
 
 ### 10. Collapse past day sections
 
-After all undone items have been routed, collapse today's section — and any earlier days in This Week.md that are still verbose — to a one-line summary + link:
+Recheck Step 8's inventory against the live sections before collapse. For **each** affected done day, including previously closed days, read its saved plan and run the counter below with its own log. Name each outcome once, retain pending conditions and unrelated outcomes and update any heading or sentence tally. Merge into one summary with one report link, even for loose ticks below an existing summary. Don't collapse a summary again. Preserve scheduled plain lines. If a heading changes apply the locator rule below. Check the result against the report even on retry with no remaining source tick.
+
+After routing, collapse eligible verbose sections for today and earlier days in This Week.md to a one-line summary + link:
 
 ```markdown
 ## [emoji] [Day] [Date] — [Theme] ✅
@@ -264,7 +395,7 @@ TW="{VAULT}/01 Now/This Week.md"
 
 **⛔ Any count in that heading is read, not estimated — run the commands and show their output before writing the line.** An eyeballed tally over a long day section of near-identical bullets is the recurring defect here, and it is a one-way one: once the section is collapsed, the heading is the only surviving claim in This Week and nothing in that file can falsify it. Fuzzing the number ("several", "many") does not fix this — it still requires a judgement at write time, and it discards the volume signal that is the only reason to state a number at all.
 
-The counting unit is a **leaf planned bullet**, at any indentation: a parent/container with child bullets is not another item, and `✓` marks closed state. Mixed blocks keep their completed children as context. These are states in the captured plan, not proof that each completion happened on that report's date; retain known origin-day evidence and never credit a carried item to a new date without evidence.
+The counting unit is a **leaf planned bullet**, at any indentation: a parent/container with child bullets is not another item, and `✓` marks closed state. Mixed blocks keep their completed children as context. Include the Finished groups inside the captured plan. A historical ✓ alone is no evidence of another completion.
 
 <!-- BEGIN COLLAPSE COUNTS -->
 ```bash
@@ -343,7 +474,7 @@ Collapse counts: [Day] [DD] [Mon] — items [N]/[M] (source: daily report Today'
 
 This is the load-bearing half. The instruction to count accurately has always been implicit, so what recurs is estimating without noticing — a collapse heading with no emitted count line beside it is the failure signature, and after the collapse nothing in This Week can contradict the number.
 
-Sweep all past days, not just today. Earlier days may still be verbose if a previous `/goodnight` run predates this step or was interrupted. Any day before tomorrow should be a one-liner.
+Sweep all past days, not just today. Earlier days may still be verbose if a previous `/goodnight` run predates this step or was interrupted. Exclude Step 9 holds from collapse and Step 11 trimming.
 
 Nothing with `- [ ]` should remain in any collapsed section. If it does, something was missed in step 9 — route it before collapsing.
 
@@ -358,7 +489,7 @@ cat << 'EOF' | "$LE" "$TW" --delete-section '## OLD HEADING LINE' <hash>
 EOF
 ```
 
-Read what `--show-section` printed before the second call: a `- [ ]` in it means Step 9 missed an item, so route that item first and show the section again. Exit 2 on `--delete-section` means the section changed after you read it (or a code fence in the file is never closed): nothing was written, so show it again and redo the call with the new hash.
+Read what `--show-section` printed before the second call: a `- [ ]` in it means Step 9 missed an item, so route that item first and show the section again. If the checked leaves differ from the reconciled inventory, stop and repeat Step 8's check before collapsing. Exit 2 on `--delete-section` means the section changed after you read it (or a code fence in the file is never closed): nothing was written, so re-read and repeat the completion, routing and count checks before retrying.
 
 ### 11. Maintain rolling 7-day horizon
 
@@ -413,7 +544,7 @@ EOF
 Session number assigned: N
 ```
 
-**Post-write reconciliation (the concurrent-session check):** Compare the assigned N against `STEP2_LAST_N` — the baseline displayed at Step 2's checkpoint (use the literal value from the page, not internal memory). If `N − 1 > STEP2_LAST_N`, sessions `STEP2_LAST_N + 1` through `N − 1` were added by parallel instances since Step 2. For each: read its summary from the session file (the only exception to the write-only-after-initial-read rule — read just the new session blocks, not the whole file), update your working memory, and patch the daily report's Sessions list (Step 8 output, already on disk) to include it — insert and renumber so the goodnight entry stays last. If one of them demonstrably closes a blocker, delete that line from the report's `## Blockers` (delete, never reword). Display: `Reconciliation: baseline X, assigned N → M missed session(s) patched` (or `→ no missed sessions`).
+**Post-write reconciliation (the concurrent-session check):** Compare the assigned N against `STEP2_LAST_N` — the baseline displayed at Step 2's checkpoint (use the literal value from the page, not internal memory). If `N − 1 > STEP2_LAST_N`, sessions `STEP2_LAST_N + 1` through `N − 1` were added by parallel instances since Step 2. For each: read its summary from the session file (in addition to Step 8's targeted evidence reads — read just the new session blocks, not the whole file), update your working memory, and patch the daily report's Sessions list (Step 8 output, already on disk) to include it — insert and renumber so the goodnight entry stays last. If one of them demonstrably closes a blocker, delete that line from the report's `## Blockers` (delete, never reword). Repeat Steps 8–10's completion check for late evidence and new ticks before review, even with no session delta. Display: `Reconciliation: baseline X, assigned N → M missed session(s) patched` (or `→ no missed sessions`).
 
 **First session of the day** (no session file exists yet): no special flag needed — the same invocation lays down the `# Claude Session - DATE` header automatically when the file is absent/empty, assigns N=1, and writes atomically inside the lock.
 
@@ -472,7 +603,7 @@ Identifier count check: enumeration N → brief N ✓
 If mismatch, regenerate the prompt from the enumeration block, not from memory.
 
 
-**Goodnight acceptance checks:** preserve the pre-routing plan in the Daily Report; carry unfinished tasks intact to the caller-selected day; retain inbound locator repairs; check report/session reconciliation, blocker carry and the rolling horizon. Trace the next Morning against This Week, Tickler and the hubs. The caller’s own report and Pickup Context must not describe completed close-out steps as pending. Read bounded semantic hubs in full and declare targeted coverage for large/reference artefacts.
+**Goodnight acceptance checks:** verify each credited occurrence, evidence, unique report leaf, dated count, summary and remaining schedule against pre-state. Preserve the rest of the pre-routing plan in the Daily Report; carry unfinished tasks intact to the caller-selected day; retain inbound locator repairs; check report/session reconciliation, blocker carry and the rolling horizon. Trace the next Morning against This Week, Tickler and the hubs. The caller’s own report and Pickup Context must not describe completed close-out steps as pending. Read bounded semantic hubs in full and declare targeted coverage for large/reference artefacts.
 
 **Record format:** retain `### Files Created` and `### Files Updated` with bare `None` when empty, plus `**Project:**` in Pickup Context. Use one complete concrete path per row, vault-relative inside the vault and absolute or `~`-prefixed outside. For an existing catch-up entry, reconcile these fields before verification; do not append a duplicate session.
 
@@ -562,7 +693,7 @@ Scan backwards from yesterday up to 3 days (to catch multi-day gaps from travel/
       ```
 
       Read each hit that hasn't already been migrated — a sub-agent's output (`*-agent-*.md`) is a separate document from its parent plan and gets its own verdict, per that step. Migrate standalone reference material to its semantic vault home and list what you migrated in C1.e's Files Created; leave spent execution plans. If no parked session/action evidence attributes a plan, mark it `unattributed` and ask in the deferred debrief whether it was executed; do not assume either spent or still needed.
-   b. **Execute Step 8** for the caught-up date, using that date’s pre-routing day section and session log. Verify and extend an existing report instead of overwriting it. Use `Goodnight catch-up via /morning` as the close-out topic, matching C1.e. Step 8's Blockers carry rule holds here: the source is the report before the caught-up date and the evidence is that day's session log, never what is known today; an existing report's `## Blockers` is checked against that rule and corrected only where it departs from it. **Omit `## Calendar` and `## Outside-Agent` until C3 supplies the deferred debrief.**
+   b. **Execute Step 8**, including its Completion check even on resume, for the caught-up date, using that date’s pre-routing day section and session log. Verify and extend an existing report instead of overwriting it. Use `Goodnight catch-up via /morning` as the close-out topic, matching C1.e. Step 8's Blockers carry rule holds here: the source is the report before the caught-up date and the evidence is that day's session log, never what is known today; an existing report's `## Blockers` is checked against that rule and corrected only where it departs from it. **Omit `## Calendar` and `## Outside-Agent` until C3 supplies the deferred debrief.**
    c. **Execute Step 9** with source = this caught-up day’s section and destination = today’s section in This Week.md. Read and execute that step; do not reproduce its routing logic here.
    d. **Collapse the day section** to a one-liner + daily report link — execute Step 10, **including its inbound-locator capture and repoint and its count-derivation rule**: any item or session count in the heading is read off the commands that step gives, never estimated, and the derived values are shown. Only collapse this iteration’s day, after C1.c has preserved its open tasks. Other days are handled by their own iteration; do not apply Step 10’s nightly default to uncaught days.
    e. **Reuse the existing close-out entry when resuming:** read its assigned N, reconcile its Summary, Files sections and Pickup Context with this catch-up’s actual work through `update-session-section.sh`; do not append a duplicate. If no entry exists, **log a catch-up session** to the day's session file via write-session.sh with `--auto-number` (resolves N atomically inside the file lock — eliminates collision against parallel /park or /goodnight invocations):
@@ -608,6 +739,8 @@ Scan backwards from yesterday up to 3 days (to catch multi-day gaps from travel/
 
 ### C2. Reconcile post-goodnight sessions
 
+**Before any skip or session deduplication**, run Step 8's Completion check across This Week and Steps 9–10's verification and summary refresh for the affected dates. Include already closed days, even with no new session, no C1 work or all sessions already listed. Read late evidence before deciding what to append. Never close today. Report repairs and unresolved matches even when the session pass below has nothing to add. Its skips apply only to session processing.
+
 For each date in C1’s lookback window that now has a daily report (whether from /goodnight or C1), check for late sessions:
 
 1. Read the day's session log.
@@ -617,12 +750,12 @@ For each date in C1’s lookback window that now has a daily report (whether fro
 5. If no post-goodnight sessions → skip silently.
 6. If post-goodnight sessions found:
    - Read each post-goodnight session block.
-   - **Drop the ones already reconciled.** Read the daily report's `## Sessions` list and skip any late session whose number or topic already appears there. C2 re-runs over every day that has a report — a second /morning the same day, or tomorrow's pass over yesterday, hits the same sessions again, and the session-log test at step 4 stays true forever. If every candidate is already present, skip the day silently (no append, no note, no display).
-   - Add the remaining late session(s) *inside* the daily report's `## Sessions` section. Re-read from that heading through the next H1/H2 (or EOF), compose the complete old and replacement blocks, and apply one `locked-edit.sh --replace` call under §5. **Never use `--append`:** it writes at EOF, while `## Sessions` is followed by other sections, so the rows would land outside the list while still fooling a grep-based success check. Any completions they contain live in the SSOT files (This Week.md, Tickler, project files), not the report.
+   - **Drop the ones already reconciled.** Read the daily report's `## Sessions` list and skip any late session whose number or topic already appears there. C2 re-runs over every day that has a report — a second /morning the same day, or tomorrow's pass over yesterday, hits the same sessions again, and the session-log test at step 4 stays true forever. If every candidate is already present, skip the session append and its note.
+   - Add the remaining late session(s) *inside* the daily report's `## Sessions` section. Re-read from that heading through the next H1/H2 (or EOF), compose the complete old and replacement blocks, and apply one `locked-edit.sh --replace` call under §5. **Never use `--append`:** it writes at EOF, while `## Sessions` is followed by other sections, so the rows would land outside the list while still fooling a grep-based success check. Keep live tasks in their SSOT files. The Step 8 check accounts for evidenced completions in the report.
    - **`## Blockers`: delete a line that a late session demonstrably closes** — from this report and from any later report already carrying it — with `locked-edit.sh --replace`. Never reword a line; without that evidence leave the list alone. The next close-out carries from this list, so a closed blocker left here is carried indefinitely.
-   - Do NOT modify `## Today's Plan`, `## Calendar` or `## Outside-Agent` — they were set deliberately at close-out and remain valid.
+   - Keep `## Today's Plan` frozen except for Step 8's evidenced completion amendment. Leave `## Calendar` and `## Outside-Agent` unchanged.
    - Add a note at the end of the Sessions section naming only the sessions this pass appended: `*Sessions N–M added by /morning (ran after close-out)*`. If an earlier pass already left such a note, extend its range rather than adding a second one.
-   - **Refresh the collapsed day's one-liner in This Week.md.** Re-run Step 10's counts from the current report/log if the summary carries any count; late sessions invalidate a carried tally. /goodnight Step 10 collapsed the day to `## [emoji] [Day] [Date] — [Theme] ✅` + one sentence + report link. If the late sessions change what the day amounted to, extend that sentence to mention them; otherwise leave it alone. (Do not invent a new count where the summary has none.)
+   - **Refresh the collapsed day's one-liner in This Week.md.** Re-run Step 10's counts from the current report/log, preserving the completion edits; late sessions invalidate a carried tally. /goodnight Step 10 collapsed the day to `## [emoji] [Day] [Date] — [Theme] ✅` + one sentence + report link. If the late sessions change what the day amounted to, extend that sentence to mention them; otherwise leave it alone. (Do not invent a new count where the summary has none.)
    - Display:
      ```
      ✓ Reconciled: [N] post-goodnight session(s) added to [Day DD Mon]'s daily report
@@ -659,9 +792,9 @@ Wait for the answer. If an answer names no day and several caught-up dates are p
 2. Ask about completions BEFORE presenting (Step 3) - update working memory AND files
 3. Present from working memory (Step 5) - never re-read files mid-flow
 4. Handle mid-flow corrections (Step 6) - update working memory AND files
-5. Generate daily report from working memory (Step 8)
+5. Generate the daily report from working memory plus Step 8's completion evidence
 
-**Do not re-import stale session conclusions after a user correction.** When the user marks something done you update the SSOT files (This Week.md, Tickler, project files — see Step 4) so future runs see correct state; session logs stay as the historical record, and the narrow currency/coherence reads required by the shared review retain the correction.
+**Do not re-import stale session conclusions after a user correction.** When the user marks something done you update the SSOT files (This Week.md, Tickler, project files — see Step 4) so future runs see correct state; session logs stay as the historical record, and Step 8's evidence reads and the shared review retain the correction.
 
 ## Triggers
 
